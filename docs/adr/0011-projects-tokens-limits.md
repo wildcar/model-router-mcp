@@ -141,6 +141,7 @@ A generic OpenAI-compatible adapter (`/chat/completions`, `/models`,
 ```
 perimeter        internal | external
 currency         USD | RUB
+cost_factor      multiplier on a provider-reported sum (default 1)
 max_concurrency  how many requests the router sends at once (NULL = unbounded)
 queue_timeout_s  how long a request may wait for a slot
 load_probe       none | vllm | ollama
@@ -149,9 +150,41 @@ priority         value sent as the request's priority where the server takes one
 
 Rows are created in the console. The key is never stored in SQLite: the adapter
 reads `PROVIDER_<ID>_API_KEY` from the environment, and a server with no key
-has none. BotHub is one such row (`https://openai.bothub.chat/v1`,
-`external`); each local server is another (`internal`). The existing adapters
-stay as they are and get `perimeter = external`, except `local`.
+has none. BotHub is one such row (its OpenAI gateway, `external`); each local
+server is another (`internal`). The existing adapters stay as they are and get
+`perimeter = external`, except `local`.
+
+A registry row gains `default_params`: a JSON object merged into the payload
+under whatever the caller sent, human-only like `input_map`. The first case is
+a self-hosted Qwen that writes its reasoning into `message.content` unless the
+request carries `chat_template_kwargs: {"enable_thinking": false}` — a switch
+no caller should have to know, and one `extra_params` cannot express because
+it is an allowlist of names, not a value.
+
+**BotHub, measured with a live key (2026-11-26, three chat requests).**
+
+- The answer has OpenRouter's shape: `id: gen-…`, `provider`,
+  `native_finish_reason`, and a `usage` block with `cost`, `is_byok`,
+  `cost_details.upstream_inference_cost` and the cached / reasoning token
+  split. `adapters/base.openai_shaped_usage` already reads it.
+- `usage.cost` is the **upstream list price in dollars**: 176 prompt and 17
+  completion tokens on gpt-4.1-mini came back as 0.0000976, which is
+  176 × $0.40/M + 17 × $1.60/M to the digit. It is not what BotHub debits.
+- What BotHub debits is nowhere in the API: no balance, credits, key or usage
+  route answers under the gateway, and `GET /models` (313 entries) carries
+  context lengths and no prices.
+- `GET /images/models` (55 entries) publishes, per model, whether it takes an
+  input image, the field for it, mask support and the parameters with their
+  enums and ranges — the same material Replicate's OpenAPI schemas give, so
+  image rows can be mapped the same way.
+- Every answer carries `x-ratelimit-limit: 90` and `-remaining`.
+
+So a BotHub row is priced from `usage.cost × cost_factor`, booked as
+`cost_source = 'provider'` once the factor is confirmed against the account's
+own statement and `'estimated'` until then; `currency` stays USD and the
+rouble figure comes from the day's rate like any other dollar provider. The
+catalog scope is `browse` (ADR-0008): a market of three hundred ids is asked,
+not mirrored.
 
 Internal providers are called with `trust_env=False`: a host may carry proxy
 variables for other software, and a request to a server inside the perimeter
@@ -173,6 +206,11 @@ Three mechanisms, weakest assumption first:
    only the loaded models (`/api/ps`), so there the cap is all there is.
 3. **Telling the server.** A vLLM started with `--scheduling-policy priority`
    serves lower numbers first; the adapter then sends the row's `priority`.
+   The first server described to us runs the default policy with a small fixed
+   number of parallel sequences shared with its owner's application, so this
+   needs its owner to restart it with the flag. Until then 1 and 2 are the
+   whole mechanism, and `max_concurrency` is set below the server's own
+   parallelism so the owner always has a free sequence.
 
 An Ollama configured to hold one model in memory serves one request at a
 time, and a router request for a different model evicts the one its other
@@ -285,28 +323,33 @@ deploy and each client's own change that client gets 401.
 - Two currencies and a rate table enter accounting. A day with no rate uses
   the last known one and says so (`cost_source` stays as computed; the row
   carries the rate's date).
-- Tokens travel in a header, so an installation without TLS in front of the
-  router sends them in the clear (see open questions).
+- Tokens travel in a header, so every installation needs TLS in front of the
+  router. The new one will have it (owner, 2026-11-26).
 
 ## Open questions
 
-1. **BotHub's unit of account.** Its documentation shows `usage.cost` on chat
-   answers without naming the unit and `usage.bothub.caps` on images; no
-   balance endpoint was found. One paid request with a real key settles
-   whether the provider's currency is roubles and whether `usage.cost` can be
-   booked as the provider's sum (as OpenRouter's is for images).
+1. **BotHub's `cost_factor`.** The unit is settled (see «BotHub, measured»):
+   the API reports the upstream dollar price and never the debit. The factor
+   comes from comparing the three test requests of 2026-11-26 15:28–15:29 UTC
+   (upstream $0.0000976, $0.0000682, $0.000008) with what the account's
+   statement shows for them, and has to be re-checked when BotHub changes its
+   tariffs. Image and audio requests were not measured.
 2. **vLLM's per-request `priority` field** was not found on the documentation
-   pages read; `--scheduling-policy priority` was. To be checked on the real
-   servers together with what they run — "probably vLLM" is the owner's guess.
+   pages read; `--scheduling-policy priority` was. The local servers are
+   vLLM (owner's documentation for one, the second expected to match); the
+   field is to be tried on one of them once its owner agrees to the flag.
 3. **`router_share`.** Who decides which part of a server's rent belongs to
    the router's traffic when most of its work is its own: a fixed fraction
    typed by the operator (assumed here), or measured from the server's own
    counters.
 4. **Allocation basis.** `tokens` is assumed as the default.
-5. **TLS, the mail server and backups of `data/router.db`** on the new
-   installation (the log is the only record of spend).
-6. **Embeddings and retrieval.** The router has no embedding task; whether
-   projects need one through the router is not decided.
+5. **The mail server and backups of `data/router.db`** on the new
+   installation (the log is the only record of spend) — the owner decides
+   later. TLS is settled: it will be terminated in front of the router.
+6. **Embeddings and reranking.** The router has neither task. The local
+   servers run an embedding and a reranking model for their own product and do
+   not publish them to the network; BotHub lists embedding models. Whether
+   projects need either through the router is not decided.
 7. **Priority between projects** inside the router's own queue is not
    designed: the queue is first come, first served.
 
