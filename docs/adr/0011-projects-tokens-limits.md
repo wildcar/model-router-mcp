@@ -141,7 +141,8 @@ A generic OpenAI-compatible adapter (`/chat/completions`, `/models`,
 ```
 perimeter        internal | external
 currency         USD | RUB
-cost_factor      multiplier on a provider-reported sum (default 1)
+cost_factor      default multiplier on a provider-reported sum; a registry row
+                 may carry its own (NULL = none known)
 max_concurrency  how many requests the router sends at once (NULL = unbounded)
 queue_timeout_s  how long a request may wait for a slot
 load_probe       none | vllm | ollama
@@ -179,12 +180,43 @@ it is an allowlist of names, not a value.
   image rows can be mapped the same way.
 - Every answer carries `x-ratelimit-limit: 90` and `-remaining`.
 
-So a BotHub row is priced from `usage.cost × cost_factor`, booked as
-`cost_source = 'provider'` once the factor is confirmed against the account's
-own statement and `'estimated'` until then; `currency` stays USD and the
-rouble figure comes from the day's rate like any other dollar provider. The
-catalog scope is `browse` (ADR-0008): a market of three hundred ids is asked,
-not mirrored.
+**The same three requests in the account's statement** (export from the
+BotHub cabinet, 2026-11-26). BotHub debits in its own unit, caps, and prints
+the rouble sum beside it:
+
+| Request | Upstream, USD | Debited, caps | Statement, RUB | Caps per upstream dollar |
+|---|---|---|---|---|
+| gpt-4.1-mini, 176 + 17 tokens | 0.0000976 | 27.38778 | 0.0059 | 280 612.5 |
+| gpt-4.1-mini, 12 + 2 tokens | 0.000008 | 2.2449 | 0.0005 | 280 612.5 |
+| deepseek-chat, 185 + 20 tokens | 0.000068193 | 47.83952 | 0.0103 | 701 531.25 |
+
+- The debit is proportional to `usage.cost` to the last digit, so the
+  provider's own figure is a sound base — but **the multiplier is per model**:
+  deepseek-chat costs exactly 2.5 times more caps per upstream dollar than
+  gpt-4.1-mini. One factor for the whole provider would be wrong by that
+  much.
+- A cap is worth about 0.000215 RUB on this account (between 0.0002143 and
+  0.0002163; the statement rounds roubles to four places) — roughly 4 650 caps
+  to the rouble. The owner expects the rate to depend on the account's status;
+  the current one is taken.
+- In roubles per upstream dollar: about 60.4 for gpt-4.1-mini and about 151
+  for deepseek-chat.
+
+So the BotHub provider row has `currency = RUB`, and each registry row carries
+its own `cost_factor` in roubles per unit of `usage.cost`. A request is booked
+as `usage.cost × cost_factor`, natively in roubles, with `cost_source =
+'provider'`; `usage.cost` itself stays in `provider_cost_usd`. A row with no
+factor falls back to the provider's default and is `'estimated'`; with
+neither it is `unpriced`, like any row without a rate. A factor is one number
+per model, read off one statement line, and it covers cached and reasoning
+tokens without a rate for each — which is why it is preferred here to typing
+per-token rouble prices. Only granted models need one. The catalog scope is
+`browse` (ADR-0008): a market of three hundred ids is asked, not mirrored.
+
+The statement export carries, per request, the time, model id, token counts,
+caps and roubles. Reading it back into the router (match by time, model and
+tokens; derive factors; flag drift) would replace the hand comparison. Not
+designed here.
 
 Internal providers are called with `trust_env=False`: a host may carry proxy
 variables for other software, and a request to a server inside the perimeter
@@ -328,12 +360,13 @@ deploy and each client's own change that client gets 401.
 
 ## Open questions
 
-1. **BotHub's `cost_factor`.** The unit is settled (see «BotHub, measured»):
-   the API reports the upstream dollar price and never the debit. The factor
-   comes from comparing the three test requests of 2026-11-26 15:28–15:29 UTC
-   (upstream $0.0000976, $0.0000682, $0.000008) with what the account's
-   statement shows for them, and has to be re-checked when BotHub changes its
-   tariffs. Image and audio requests were not measured.
+1. **BotHub's factors beyond two models.** Measured: gpt-4.1-mini and
+   deepseek-chat, text only. Not known: what decides a model's multiplier
+   (the statement names the route — «Azure/OpenAI» for one, «OpenRouter» for
+   the other — and two models cannot tell a per-route rule from a per-model
+   one), whether image and audio requests follow `usage.cost` at all, and how
+   the caps-to-rouble rate moves with the account's status. Each granted model
+   gets its factor from a statement line before it is relied on for a limit.
 2. **vLLM's per-request `priority` field** was not found on the documentation
    pages read; `--scheduling-policy priority` was. The local servers are
    vLLM (owner's documentation for one, the second expected to match); the
