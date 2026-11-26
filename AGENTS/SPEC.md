@@ -91,6 +91,14 @@ on it; adapters never touch storage/mcp directly.
 38. ✅ A provider whose models are computed in this process (`local`): an adapter that calls a Python function instead of an endpoint and is otherwise indistinguishable — the same `runs`, the same error envelope, a `usage` row at exactly zero. Inference runs in a thread pool behind a semaphore (`LOCAL_MAX_CONCURRENCY`), under a deadline (`timeout`, retriable); missing weights are `model_not_loaded`. First model: UVDoc, straightening a photographed page (`local/uvdoc`). [ADR-0009]
 40. ✅ Decision models (`text-to-decisions`): typed questions about a text — `noul` (yes/no), `choice` (one of N), `score` (an ordered scale) — answered with probabilities on OpenRouter's `POST /systemone` (the same call as `/api/alpha/decisions`). First model: TypeSafe Jev (`typesafe/jev-1.13`, alias `~typesafe/jev-latest`), absent from `GET /models` like GPT Image, rows typed in. Billed as `chat`: input tokens at the registry rate, output free. MCP tool `decide`, HTTP `POST /api/v1/decide`, the same shorthand on `/runs`.
 41. ✅ The console signs in on its own page (`/login`, session cookie) instead of nginx's HTTP Basic dialog, which password managers filled unreliably; users stay in the same htpasswd file (`WEB_AUTH_HTPASSWD`). See «Console login».
+42. ⏳ A project is the caller: a record with its own token(s), the model pairs granted to it and a contact address; every client call on `/mcp` and `/api/v1` carries the project's Bearer token, and the shared `AUTH_TOKEN` and the loopback exemption are gone. [ADR-0011, wave A]
+43. ⏳ A project's grant bounds everything: a pinned pair, automatic selection, the fallback ladder and every list a project can read. [wave A]
+44. ⏳ Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one. [wave B]
+45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
+46. ⏳ Limits in roubles: `cost_rub` on every log row, a monthly `limit_rub` per project, letters when a threshold is crossed. [wave D]
+47. ⏳ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. [wave E]
+48. ⏳ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. [wave F]
+49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
 
 ## Tasks, media and billing groups (30)
 
@@ -412,6 +420,50 @@ both are caller-supplied and untrusted, a grouping key exactly like
   `mr.wildcar.org` and `agentish.wildcar.org` show as two entries — so the
   house pattern is one subdomain of wildcar.org per application. Our journal
   is unaffected either way: it stores what the caller sent.
+
+## Projects, tokens, limits (42–49) — planned
+
+Nothing in this section is implemented yet. It is the contract the waves of
+`docs/adr/0011-projects-tokens-limits.md` build, written first because it
+replaces how every client authenticates; the ADR holds the reasoning, the
+table shapes and the open questions. The client-side change is described in
+`docs/project-tokens-for-clients.md`.
+
+- **Identity.** `Authorization: Bearer <project token>` on `/mcp` and on
+  `/api/v1/*`. A token is `mrp_…`, stored hashed, several live per project.
+  The console session is the operator and books its own runs to the built-in
+  project `console`. A project token is refused on operator endpoints.
+  `app_url` / `app_name` become fields of the project; the request-level
+  fields are accepted and ignored. `external_user_id` is unchanged.
+  This supersedes «Application identity (36)» and the loopback clause of
+  «Console login» when wave A ships.
+- **Grant.** `project_models` lists (service provider, model id) pairs.
+  Resolution, automatic selection and the fallback ladder range over it;
+  `list_models`, `/registry/models`, `/registry/tree`, `/capabilities`,
+  `/plan` and usage reads are narrowed to it for a project token.
+- **Perimeter.** `service_providers.perimeter` is `internal` or `external`;
+  `projects.perimeter_only` removes external providers before selection.
+- **Limit.** `projects.limit_rub` per calendar month over
+  `request_logs.cost_rub`, checked before the provider is called; a request
+  in flight may overshoot. Thresholds (default 80 and 100 per cent) send one
+  letter each per period.
+- **Rent.** A provider paid by the month logs its requests at zero with
+  `cost_source='rent'`; the month's close writes each project's share. Rent
+  is shown beside spend and is not part of the limit.
+- **Requests.** `get_project`, `request_change`, `list_requests`,
+  `get_request`, `reply_request` as MCP tools and under `/api/v1/project`.
+  The operator's actions: approve, approve with edits, reject, reply.
+
+New error codes, in the existing envelope:
+
+| Code | Status | Raised when |
+|---|---|---|
+| `unauthenticated` | 401 | no token, an unknown or revoked one |
+| `project_suspended` | 403 | the project is suspended, closed or past `expires_at` |
+| `model_not_allowed` | 403 | the pair is not in the project's grant; `hint` names `request_change` |
+| `outside_perimeter` | 403 | a `perimeter_only` project pinned an external provider |
+| `limit_exceeded` | 402 | the month's `limit_rub` is spent; not retriable; `hint` has limit, spent, period end |
+| `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`; retriable, `retry_after_s` |
 
 ## Web contract (18–20)
 

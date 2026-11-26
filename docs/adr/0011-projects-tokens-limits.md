@@ -1,0 +1,335 @@
+# ADR-0011: A project is the caller — its own token, its own models, its own limit
+
+**Status:** Proposed
+**Date:** 2026-11-26
+**Deciders:** wildcar, with the agent
+**Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
+`app.py` (one auth gate for `/mcp` and `/api/v1`), `routing/router.py`
+(allowlist, perimeter, limit, per-provider queue), `storage/database.py`
+(new tables, `request_logs.project_id`, `cost_rub`), `accounting/` (currency,
+rent allocation), a generic `adapters/openai_compat.py` with instances from
+`service_providers`, `notify/` (letters to a project), `mcp_server/tools.py`
+and `web/api.py` (project-facing tools), console screens «Проекты» and
+«Заявки», `deploy/macos/`. Client side: posinus, librarian, agentish
+(`docs/project-tokens-for-clients.md`).
+
+---
+
+## Context
+
+The router is about to get a second installation, inside a closed network, on
+a macOS host. There its providers are model servers inside the perimeter (an
+Ollama on the router's own host, and servers — probably vLLM — whose first job
+is something else, the router being a guest on them) and BotHub for the global
+models. The personal installation keeps serving posinus, librarian and
+agentish.
+
+What the code has today does not carry that:
+
+- **One token for everybody.** `/mcp` checks a single `AUTH_TOKEN`
+  (`McpBearerAuthMiddleware`). `/api/v1` is behind the console login, and a
+  request arriving on loopback passes with no credentials at all
+  (`WEB_AUTH_TRUST_LOOPBACK`).
+- **An application is a string.** `app_url` / `app_name` come from the caller,
+  are logged in `request_logs.app` and are explicitly untrusted (SPEC 36).
+  There is no record of an application, so nothing can be granted to one.
+- **No limits and no access list.** Whoever passes the token calls any active
+  model; automatic selection and the fallback ladder range over the whole
+  registry.
+- **One adapter class is one provider**, wired in `bootstrap._build_adapters`
+  from `.env`. Three servers speaking the same protocol would need three
+  classes.
+- **Money is dollars**, per request. A server rented by the month costs the
+  same whether it answered once or a million times, and the only trace of that
+  idea is the unused `subscriptions` hook.
+- **Notifications go to the operator**, about failures. Nobody else has an
+  address.
+- **Deployment is systemd + nginx** on Ubuntu.
+
+How the three current clients call (read from their repositories on
+2026-11-26):
+
+| Client | Surface | Credentials today | Identity sent |
+|---|---|---|---|
+| posinus | MCP, `http://127.0.0.1:8088/mcp/`, tool `chat` | shared `AUTH_TOKEN` | `app_url=https://wildcar.org`, `app_name` |
+| librarian | MCP, `https://mr.wildcar.org/mcp/` from another server, tool `chat` | shared `AUTH_TOKEN` | `app_url`, `external_user_id=librarian:<account>` |
+| agentish | REST `/api/v1/*` on loopback (`chat`, `runs`, `blobs`, `decide`, `transcribe`, `tts`, `registry/models`, `usage`) | none (loopback trust; optional Basic) | `x-router-client: agentish` |
+
+Decisions already taken by the owner in conversation (2026-11-26): one code
+base and no installation-specific behaviour; no "kind" of project; no
+transition period for the shared token — a short outage is acceptable and the
+clients get a written instruction; limits are in roubles; local servers have no
+limit but their monthly rent is spread over consumers, and so are OAuth
+subscriptions; a project files requests and talks through its token; the
+console stays on htpasswd.
+
+## Decision
+
+### 1. Project
+
+A **project** is who is calling: an application, or one person trying a set of
+models before a future piece of work. There is no type field — a trial is a
+project with few models, a small limit and, optionally, an end date.
+
+```
+projects          id (slug), name, contact_email, status (active|suspended|closed),
+                  perimeter_only, limit_rub (NULL = none), alert_thresholds ("80,100"),
+                  all_models (console/operator projects only), expires_at (NULL = never),
+                  app_url, app_name, created_at
+project_tokens    id, project_id, token_hash (sha256), prefix, label,
+                  created_at, last_used_at, revoked_at
+project_models    project_id, service_provider_id, model_id, granted_at, granted_by
+project_requests  id, project_id, kind (models|limit|message), payload_json,
+                  status (open|approved|changed|rejected|withdrawn),
+                  resolution_json, resolved_by, created_at, resolved_at
+project_messages  id, request_id, author (project|admin), text, created_at
+request_logs      + project_id
+```
+
+A token is `mrp_` + 32 random bytes (url-safe), shown once in the console and
+stored as a hash; several may be live at once so a rotation needs no downtime.
+`app_url` / `app_name` move onto the project record: they are what the router
+tells a provider that asks who the app is (OpenRouter's `HTTP-Referer` /
+`X-Title`). The request-level fields stay in every signature so existing calls
+do not fail validation, and are ignored. `external_user_id` is unchanged — it
+is the project's own key for its own end users.
+
+### 2. One gate
+
+Every client call carries `Authorization: Bearer <project token>`, on `/mcp`
+and on `/api/v1/*` alike. `AUTH_TOKEN` and the loopback exemption are removed.
+The middleware resolves the token to a project and publishes it in a
+ContextVar (the mechanism `domain/progress.py` already uses), so MCP tools and
+REST handlers read the same thing.
+
+The console keeps its session cookie. A console session is the operator; runs
+started from «Прогон» are booked to a built-in project `console`
+(`all_models`, no limit). A project token is refused (403) on operator
+endpoints: registry edits, providers, retention, notifications, project
+administration.
+
+Errors, in the existing envelope: `unauthenticated` (401), `project_suspended`
+(403; also an expired project), `model_not_allowed` (403), `outside_perimeter`
+(403), `limit_exceeded` (402, not retriable, `hint` carries limit, spent and
+the day the period ends).
+
+### 3. One place where it is enforced
+
+All entry points converge on `ModelRouter.resolve` / `dispatch`, and that is
+where a project's grant applies:
+
+- the candidate set for automatic selection **and** for the fallback ladder is
+  the project's `project_models`, never the registry — a fallback that leaves
+  the grant is the leak this ADR exists to prevent;
+- a pinned pair outside the list is `model_not_allowed`, with a hint naming the
+  request tool;
+- `perimeter_only` removes every provider marked `external` before anything
+  else is considered, and a pinned external pair is `outside_perimeter`;
+- the month's spend is compared with `limit_rub` before the provider is
+  called. One request can overshoot; that is stated, not hidden.
+
+Reads are narrowed the same way for a project token: `list_models`,
+`/registry/models`, `/registry/tree`, `/capabilities`, `/plan`, `get_usage`,
+`/usage` answer about that project only.
+
+### 4. Providers are rows, and a row says where it lives
+
+A generic OpenAI-compatible adapter (`/chat/completions`, `/models`,
+`/images/generations`, `/images/edits`) is instantiated once per
+`service_providers` row whose `adapter = 'openai-compat'`. The row gains:
+
+```
+perimeter        internal | external
+currency         USD | RUB
+max_concurrency  how many requests the router sends at once (NULL = unbounded)
+queue_timeout_s  how long a request may wait for a slot
+load_probe       none | vllm | ollama
+priority         value sent as the request's priority where the server takes one
+```
+
+Rows are created in the console. The key is never stored in SQLite: the adapter
+reads `PROVIDER_<ID>_API_KEY` from the environment, and a server with no key
+has none. BotHub is one such row (`https://openai.bothub.chat/v1`,
+`external`); each local server is another (`internal`). The existing adapters
+stay as they are and get `perimeter = external`, except `local`.
+
+Internal providers are called with `trust_env=False`: a host may carry proxy
+variables for other software, and a request to a server inside the perimeter
+must never be handed to a proxy.
+
+### 5. The owner of a server goes first
+
+Some local servers exist for another job; the router is a guest on them.
+Three mechanisms, weakest assumption first:
+
+1. **A cap and a queue in the router.** At most `max_concurrency` requests per
+   provider are in flight; the rest wait (a «ждём свободный слот» step, as the
+   `local` adapter already draws) up to `queue_timeout_s`, then fail as
+   `provider_busy` (503, retriable, `retry_after_s`) — which a fallback policy
+   may act on, inside the project's grant.
+2. **Looking before sending.** `load_probe = vllm` reads the server's
+   `vllm:num_requests_waiting` gauge; while the owner's own queue is not empty
+   the router's request keeps waiting in the router. Ollama publishes no queue,
+   only the loaded models (`/api/ps`), so there the cap is all there is.
+3. **Telling the server.** A vLLM started with `--scheduling-policy priority`
+   serves lower numbers first; the adapter then sends the row's `priority`.
+
+An Ollama configured to hold one model in memory serves one request at a
+time, and a router request for a different model evicts the one its other
+users had loaded (seconds to reload). That is accepted and written on the
+provider card; a cap of 1 keeps it from becoming a pile-up.
+
+### 6. Roubles, and rent
+
+- A provider prices in its own `currency`; registry rates are in that
+  currency. `request_logs.cost_usd` keeps its meaning and all existing reports.
+  A new `cost_rub` is written on every row: the native figure for a rouble
+  provider, the dollar figure at that day's rate otherwise. The rate comes from
+  `fx_rates(date, usd_rub, source)` — the Central Bank's daily rate, fetched
+  once a day, with a manual value in the console as the fallback when the fetch
+  fails. Limits and alerts read `cost_rub` only.
+- **Rent** is not a per-request price. `subscriptions` becomes the record of a
+  monthly payment for a provider (a rented server, an OAuth subscription):
+  `monthly_cost`, `currency`, `allocation_basis` (`tokens` | `seconds` |
+  `requests` | `notional_cost`), `router_share` (the part of the rent that
+  belongs to traffic through the router; the rest is the server's own work).
+  Closing a month writes `rent_allocations(period, provider, project, units,
+  share, amount_rub)`: each project's part of `monthly_cost × router_share`,
+  proportional to its units. During the month the console shows the running
+  estimate. A provider with no subscription row costs zero, as `local` does.
+- Rent is reported beside spend and **never counted against `limit_rub`**: the
+  owner's rule is that local models have no limit, and an allocation that
+  changes when a neighbour works more is not something a project can budget.
+- Requests to a rented provider are logged at zero with `cost_source =
+  'rent'`, so they are told apart from a free model and from a missing rate.
+
+### 7. Requests and the feedback channel
+
+A project asks through its token:
+
+| MCP tool / REST | Does |
+|---|---|
+| `get_project` / `GET /api/v1/project` | name, granted models, limit, spent this month, period end, open requests |
+| `request_change` / `POST /api/v1/project/requests` | `kind`, `models_add[]`, `models_remove[]`, `limit_rub`, `message` |
+| `list_requests`, `get_request` / `GET …/requests[/{id}]` | status, resolution, the thread |
+| `reply_request` / `POST …/requests/{id}/messages` | a message in the thread |
+
+The operator works a queue in the console («Заявки», with a counter in the
+navigation). A request opens as *now* against *asked*. Four actions: approve as
+asked, approve with edits (the operator changes the list or the number before
+applying — status `changed`), reject with a reason, reply with a question.
+Applying is one transaction over `project_models` / `projects.limit_rub`, and
+`resolution_json` records what was actually granted. A change the operator
+makes on the project card without a request is stored as a request opened and
+resolved by the operator, so a project has one history of how its grant
+changed.
+
+Letters to `contact_email` (the existing SMTP sender): request received,
+replied to, resolved; a spend threshold crossed (once per threshold per
+period); a token issued or revoked (never the token itself); a project about to
+expire. The operator hears about a new request through the existing channels.
+
+### 8. A second installation, on macOS
+
+The target is an Apple Silicon Mac that already runs other services under
+launchd. Its inventory stays with the operator, not in this repository.
+
+- `deploy/macos/`: a LaunchDaemon template running as an unprivileged working
+  account, an install script (render the template, bootstrap, the
+  application-firewall rule for the Python binary, health check), and an
+  update script (`git pull`, `uv sync`, `launchctl kickstart -k`, wait for
+  `/health`). The service must come back after an unattended reboot.
+- Python is pinned by `uv` (3.12, what the project is tested on), not
+  whatever the system ships.
+- The port is a setting, as today; the default 8088 stays.
+- `deploy/fetch-models.sh` uses `sha256sum`, which macOS lacks; it learns
+  `shasum -a 256`.
+- The Ubuntu artefacts stay where they are. Nothing in `router_mcp/` branches
+  on the platform.
+
+### Order of work
+
+| Wave | Content | Personal server after it |
+|---|---|---|
+| A | projects, tokens, the gate, `project_id`, allowlist enforcement, narrowed reads, «Проекты» | cut over: three projects + `console`, clients switch to their tokens |
+| B | `openai-compat` instances, `perimeter`, BotHub, Ollama | unchanged |
+| C | `deploy/macos/`, first start on the mini | unchanged |
+| D | currency, `cost_rub`, `limit_rub`, threshold letters | limits available, unset |
+| E | requests, thread, «Заявки», letters | available |
+| F | cap, queue, load probe, priority | unchanged (no capped providers) |
+| G | rent, month close; OAuth subscriptions on the same mechanism | codex/claude subscriptions allocatable |
+
+The cut-over in wave A: the operator creates the projects, fills each grant
+from the log («модели, которые это приложение вызывало»), hands over the
+tokens; old rows are attached to a project by their `app` value. Between the
+deploy and each client's own change that client gets 401.
+
+## Consequences
+
+- Every call is attributable to a record that can be granted, limited and
+  written to. `request_logs.app` stops being the identity and becomes history.
+- agentish must start sending a credential it never sent; posinus and
+  librarian change one environment variable. All three should read
+  `model_not_allowed` and `limit_exceeded` as "ask the operator", not as an
+  outage.
+- Unhinted requests change behaviour: selection ranges over the project's
+  grant, so "the cheapest model in the registry" becomes "the cheapest model
+  this project may use". A project with one granted model per task gets a
+  fixed route without pinning anything.
+- The limit is checked before the call and booked after it; concurrent
+  requests can pass together. Accepted: the alternative is reserving an
+  estimate per request, which the dry-run arithmetic cannot give for images
+  and audio.
+- A rented server's month is only known when it ends, so a project's rent
+  figure moves all month and is final after the close.
+- Two currencies and a rate table enter accounting. A day with no rate uses
+  the last known one and says so (`cost_source` stays as computed; the row
+  carries the rate's date).
+- Tokens travel in a header, so an installation without TLS in front of the
+  router sends them in the clear (see open questions).
+
+## Open questions
+
+1. **BotHub's unit of account.** Its documentation shows `usage.cost` on chat
+   answers without naming the unit and `usage.bothub.caps` on images; no
+   balance endpoint was found. One paid request with a real key settles
+   whether the provider's currency is roubles and whether `usage.cost` can be
+   booked as the provider's sum (as OpenRouter's is for images).
+2. **vLLM's per-request `priority` field** was not found on the documentation
+   pages read; `--scheduling-policy priority` was. To be checked on the real
+   servers together with what they run — "probably vLLM" is the owner's guess.
+3. **`router_share`.** Who decides which part of a server's rent belongs to
+   the router's traffic when most of its work is its own: a fixed fraction
+   typed by the operator (assumed here), or measured from the server's own
+   counters.
+4. **Allocation basis.** `tokens` is assumed as the default.
+5. **TLS, the mail server and backups of `data/router.db`** on the new
+   installation (the log is the only record of spend).
+6. **Embeddings and retrieval.** The router has no embedding task; whether
+   projects need one through the router is not decided.
+7. **Priority between projects** inside the router's own queue is not
+   designed: the queue is first come, first served.
+
+## Alternatives considered
+
+- **A separate branch or a `corp` mode flag** — rejected by the owner: the
+  router is one product. A mode flag would also leave the personal
+  installation on the path nobody tests.
+- **Keeping `AUTH_TOKEN` as the token of a built-in unrestricted project**
+  (the agent's first proposal, a soft migration) — rejected by the owner: a
+  short outage is cheaper than a second way in that has to be remembered and
+  later removed.
+- **A grant by provider or by tier instead of by pair** — a provider that
+  lists four hundred models makes "allowed: openrouter" mean nothing, and a
+  tier is a price class, not a decision about data.
+- **Perimeter as a property of the model list alone** — a list is typed by
+  hand; one wrong row sends inside data outside. A flag on the provider and a
+  flag on the project make that an error the router refuses.
+- **Per-request amortisation of rent** (`monthly_cost / quota × units`, the
+  existing hook) — needs a quota nobody knows for a rented GPU server, and
+  charges the first project of the month the same as if the server were full.
+- **Storing provider keys in the database with the row** — the console would
+  become a place where secrets are read. Keys stay in the environment, named
+  by the row.
+- **Limits in the provider's currency** — a project with both a dollar and a
+  rouble provider would have two limits and no total.
