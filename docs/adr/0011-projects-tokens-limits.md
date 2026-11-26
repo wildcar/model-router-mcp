@@ -1,6 +1,7 @@
 # ADR-0011: A project is the caller — its own token, its own models, its own limit
 
-**Status:** Accepted (owner, 2026-11-26). Wave A is implemented; B–G are not.
+**Status:** Accepted (owner, 2026-11-26). Wave A is implemented and deployed
+(2026-11-26); B–G are not.
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -360,9 +361,10 @@ aside from it:
 - **The projects table has only the columns wave A uses.** `perimeter_only`,
   `limit_rub` and `alert_thresholds` arrive with waves B and D through the
   existing column migration, so no screen shows a field that does nothing.
-- **Old rows are attached by `app` or by `client_id`.** agentish never sent
-  `app_url`; it is recognisable by its `X-Router-Client` label only. The
-  console's own rows (`channel = 'ui'`) are attached by the migration.
+- **Old rows are attached by `app` or by `client_id`.** agentish sent
+  `app_url` on part of its calls only; its `X-Router-Client` label is on all
+  of them (checked against the production log at the cut-over). The console's
+  own rows (`channel = 'ui'`) are attached by the migration.
 - **Not bounded by the grant:** a model an adapter picks for itself while
   serving a granted one (codex-oauth chooses the text model that leads an
   image request; Deepgram falls back to `nova-2` when the key may not use the

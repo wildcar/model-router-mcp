@@ -4,11 +4,9 @@ For the maintainers (human or agent) of posinus, librarian and agentish.
 Reasoning: `docs/adr/0011-projects-tokens-limits.md`. Contract:
 `AGENTS/SPEC.md` → «Projects, tokens, limits».
 
-**Status: implemented, waiting for the switch.** Wave A is in the code
-(2026-11-26) and goes live with the router's next deploy, on a day the operator
-names. There is no transition period: from that deploy a call without a
-project token answers 401 until the client is updated. Prepare the change now,
-turn it on when the operator hands over the token.
+**Status: live since 2026-11-26, 18:18 UTC.** The router takes project tokens
+only. A call without one answers 401 until the client is switched; there was
+no transition period. Get your token from the operator.
 
 ## What changes
 
