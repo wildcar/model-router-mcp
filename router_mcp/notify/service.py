@@ -63,6 +63,9 @@ class Failure:
     model_id: str | None = None
     task: str | None = None
     app: str | None = None
+    # Whose request failed (ADR-0011). The first thing an operator asks of a
+    # failure once callers have names.
+    project: str | None = None
     user: str = ""
     channel: str = "api"
     provider_status: int | None = None
@@ -80,6 +83,7 @@ class Failure:
             model_id=rec.model_id,
             task=rec.task or rec.modality,
             app=rec.app,
+            project=rec.project_id,
             user=rec.external_user_id,
             channel=rec.channel,
             provider_status=rec.provider_status,
@@ -155,7 +159,11 @@ class Notifier:
             return "no_channels"
         if failure.code in self._muted_codes:
             return "muted_code"
-        if failure.app and failure.app in self._muted_apps:
+        # A project id works in the same list: since projects, that is what an
+        # operator knows a caller by, and `app` is only what a provider is told.
+        if (failure.app and failure.app in self._muted_apps) or (
+            failure.project and failure.project in self._muted_apps
+        ):
             return "muted_app"
         if failure.user in self._muted_users:
             return "muted_user"
@@ -244,6 +252,7 @@ class Notifier:
         where = " · ".join(p for p in (failure.provider, failure.model_id, failure.task) if p)
         who = " · ".join(
             p for p in (
+                f"проект {failure.project}" if failure.project else None,
                 f"приложение {failure.app}" if failure.app else None,
                 f"метка {failure.user}" if failure.user else None,
                 f"канал {failure.channel}" if failure.channel else None,

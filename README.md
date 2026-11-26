@@ -50,8 +50,10 @@ sudo bash deploy/install.sh     # first time (after clone + .env, see runbook)
 bash deploy/deploy.sh           # update: pull, reinstall, restart, health-check
 ```
 
-`GET /health` is open; `/mcp` requires `Authorization: Bearer $AUTH_TOKEN` when
-set; the web console sits behind nginx HTTP Basic auth.
+`GET /health` is open. `/mcp` and `/api/v1` take a project token,
+`Authorization: Bearer mrp_…`: every caller is a project with its own token and
+its own list of models, created in the console under «Проекты». The console
+itself signs in on `/login`.
 
 ## Local models
 

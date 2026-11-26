@@ -36,17 +36,21 @@ logger = logging.getLogger(__name__)
 COOKIE_NAME = "mr_session"
 LOGIN_PATH = "/login"
 
-# Paths the gate never asks about. /mcp has its own Bearer token, /health is a
-# public liveness probe, /public/blobs is HMAC-signed per link, and the login
-# page needs its two stylesheets before anyone is signed in.
+# Paths the gate never asks about. /health is a public liveness probe,
+# /public/blobs is HMAC-signed per link, and the login page needs its two
+# stylesheets before anyone is signed in. /mcp is not here: it is never open,
+# it takes a project token (see GateMiddleware in app.py).
 OPEN_PATHS = ("/health", LOGIN_PATH, "/static/app.css")
-OPEN_PREFIXES = ("/mcp/", "/public/blobs/", "/static/css/")
+OPEN_PREFIXES = ("/public/blobs/", "/static/css/")
+
+
+def is_open_path(path: str) -> bool:
+    return path in OPEN_PATHS or path.startswith(OPEN_PREFIXES)
+
 
 # Failed sign-ins per client address before /login stops checking passwords.
 MAX_FAILURES = 10
 FAILURE_WINDOW_S = 600
-
-LOOPBACK = {"127.0.0.1", "::1"}
 
 
 # --- password hashes ------------------------------------------------------
@@ -163,7 +167,6 @@ class WebAuth:
         self.users = Htpasswd(settings.web_auth_htpasswd or "")
         self.secret = _load_secret(settings)
         self.session_s = max(1, settings.web_auth_session_days) * 86400
-        self.trust_loopback = settings.web_auth_trust_loopback
         self._failures: dict[str, list[float]] = {}
 
     @classmethod
@@ -199,20 +202,6 @@ class WebAuth:
         if not hmac.compare_digest(sig, self._sign(user, expires, hashed)):
             return None
         return user
-
-    # who may skip the gate
-
-    def is_open_path(self, path: str) -> bool:
-        return path in OPEN_PATHS or path == "/mcp" or path.startswith(OPEN_PREFIXES)
-
-    def is_local_caller(self, scope) -> bool:
-        if not self.trust_loopback:
-            return False
-        client = scope.get("client")
-        if not client or client[0] not in LOOPBACK:
-            return False
-        names = {k for k, _ in scope.get("headers") or []}
-        return b"x-real-ip" not in names and b"x-forwarded-for" not in names
 
     # brute-force brake
 

@@ -33,7 +33,9 @@ from router_mcp.adapters.base import (
     take_http_trace,
 )
 from router_mcp.blobs.store import BlobStore
+from router_mcp.domain.caller import Caller, current_caller
 from router_mcp.domain.errors import (
+    ModelNotAllowed,
     ModelRetired,
     ModelUnavailable,
     NotConfigured,
@@ -142,6 +144,15 @@ def _finish_reason(response: RouterResponse) -> str | None:
     return None
 
 
+# What a project may call: its (service provider, model id) pairs. None is the
+# whole registry — the console, and code that runs inside this process.
+Grant = frozenset[tuple[str, str]] | None
+
+
+def _granted(model: RegistryModel, grant: Grant) -> bool:
+    return grant is None or (model.service_provider_id, model.model_id) in grant
+
+
 # Failures that mean "this model cannot serve the request" — the only ones a
 # fallback policy retries. A refusal, a malformed prompt or a truncated answer
 # would fail the same way on any model, so those are left to the caller.
@@ -242,14 +253,19 @@ class ModelRouter:
         """
         policy = request.fallback or FallbackPolicy()
         enabled = await self._db.get_enabled_provider_ids()
+        # Read once per plan. Everything below — the pinned pair, the scan, the
+        # ladder — is bounded by it, so no branch can step outside (ADR-0011).
+        grant = await self.grant()
         attempts: list[Attempt] = []
         reference: RegistryModel | None = None
         first_reason: str | None = None
 
         if request.model_id:
-            model = await self._db.get_registry_model_by_id(
-                request.model_id, active_only=False
-            )
+            model, allowed = await self._pinned(request.model_id, grant)
+            if not allowed:
+                # Before the fallback policy is even looked at: a model the
+                # project was not given is not a dead model to step around.
+                raise self._not_allowed(request.model_id)
             reference = model
             if model is not None and not model.supports(request.task):
                 # A task mismatch is a caller mistake, not a dead model:
@@ -268,8 +284,17 @@ class ModelRouter:
             else:
                 first_reason = problem.reason
         else:
-            model = await self._pick_by_hints(request, enabled, allow_sync=allow_sync)
+            model = await self._pick_by_hints(
+                request, enabled, grant, allow_sync=allow_sync
+            )
             if model is None:
+                if grant is not None and not await self._grant_covers(request, grant):
+                    # Not an outage: nothing this project holds can do the
+                    # task (on the provider it named), and only the operator
+                    # can change that.
+                    raise self._not_allowed(
+                        None, task=request.task.value, provider=request.provider_hint
+                    )
                 raise RouterError(
                     f"No configured provider available for task {request.task.value}"
                 )
@@ -281,7 +306,7 @@ class ModelRouter:
             if request.model_id:
                 exclude.add(request.model_id)
             for sub in await self._substitutes(
-                request, reference, policy, exclude, allow_sync=allow_sync
+                request, reference, policy, exclude, grant, allow_sync=allow_sync
             ):
                 attempts.append(
                     Attempt(
@@ -292,6 +317,23 @@ class ModelRouter:
                 )
                 first_reason = None
 
+        if grant is not None:
+            for attempt in attempts:
+                named = [
+                    key for key in attempt.adapter.MODEL_PARAMS if request.params.get(key)
+                ]
+                if named:
+                    # The row is granted; the model the parameter names is not
+                    # a row at all, so nothing could have granted it.
+                    raise ModelNotAllowed(
+                        f"Parameter {named[0]!r} picks a model past the registry "
+                        f"({request.params[named[0]]!r}); a project runs "
+                        f"{attempt.model.model_id!r} as granted, without it",
+                        provider=attempt.model.service_provider_id,
+                        model_id=attempt.model.model_id,
+                        hint={"kind": "drop_param", "param": named[0]},
+                    )
+
         if not attempts:
             # Fallback was on but the ladder is empty — report the original
             # problem rather than a vague "nothing available".
@@ -301,8 +343,78 @@ class ModelRouter:
             )
         return attempts
 
+    # --- the grant ----------------------------------------------------------
+    async def grant(self, caller: Caller | None = None) -> Grant:
+        """The pairs the current caller may use; None means all of them.
+
+        Public because the lists a project can read (`list_models`,
+        `/registry/models`, the picker tree) are narrowed by the same set that
+        bounds its requests — one source, so they cannot disagree.
+        """
+        caller = caller or current_caller()
+        if caller is None or caller.all_models:
+            return None
+        return frozenset(await self._db.get_granted_pairs(caller.project_id))
+
+    async def _pinned(
+        self, model_id: str, grant: Grant
+    ) -> tuple[RegistryModel | None, bool]:
+        """The row a pinned id means for this caller, and whether it may be used.
+
+        An id can be served by two providers. The registry's own lookup takes
+        the first; a project holding the other pair must get the one it was
+        granted, not a refusal for the one it was not.
+        """
+        model = await self._db.get_registry_model_by_id(model_id, active_only=False)
+        if grant is None:
+            return model, True
+        if model is not None and _granted(model, grant):
+            return model, True
+        providers = sorted(p for p, m in grant if m == model_id)
+        if not providers:
+            return None, False
+        rows = [await self._db.get_registry_model(p, model_id) for p in providers]
+        # Granted, whether or not the registry still has a row: with none the
+        # answer is `unknown_model`, with only retired ones `model_retired`,
+        # both accurate. A live row wins over a retired one, in provider order.
+        live = [r for r in rows if r is not None and r.is_active]
+        known = [r for r in rows if r is not None]
+        return (live or known or [None])[0], True
+
+    @staticmethod
+    def _not_allowed(
+        model_id: str | None, *, task: str | None = None, provider: str | None = None
+    ) -> ModelNotAllowed:
+        caller = current_caller()
+        project = caller.project_id if caller else None
+        if model_id:
+            what = f"Model {model_id!r} is not granted to project {project!r}"
+        else:
+            where = f" on provider {provider!r}" if provider else ""
+            what = f"Project {project!r} has no model granted for task {task}{where}"
+        return ModelNotAllowed(
+            f"{what}; ask the operator",
+            model_id=model_id,
+            # `get_project` lists what the project does hold.
+            hint={"kind": "not_granted", "project": project, "see": "get_project"},
+        )
+
+    async def _grant_covers(self, request: RouterRequest, grant: Grant) -> bool:
+        """Whether any granted row can do this task, on the provider the
+        request named if it named one. A `run_cli` call from a project that
+        holds no CLI engine lands here: the hint is the engine."""
+        pool = await self._registry.get_models(
+            task=request.task.value, provider=request.provider_hint, allow_sync=False
+        )
+        return any(_granted(m, grant) for m in pool)
+
     async def _pick_by_hints(
-        self, request: RouterRequest, enabled: set[str], *, allow_sync: bool = True
+        self,
+        request: RouterRequest,
+        enabled: set[str],
+        grant: Grant = None,
+        *,
+        allow_sync: bool = True,
     ) -> RegistryModel | None:
         """Task (+ tier/provider hints) selection, then the per-group default."""
         # A configured per-group default (DEFAULT_*_MODEL) outranks the price
@@ -317,6 +429,7 @@ class ModelRouter:
                 model = await self._db.get_registry_model_by_id(default_id)
                 if (
                     model is not None
+                    and _granted(model, grant)
                     and request.task in model.tasks
                     and self._problem_with(model, default_id, enabled) is None
                 ):
@@ -328,7 +441,10 @@ class ModelRouter:
             provider=request.provider_hint,
             allow_sync=allow_sync,
         )
-        candidates = [m for m in candidates if m.service_provider_id in enabled]
+        candidates = [
+            m for m in candidates
+            if m.service_provider_id in enabled and _granted(m, grant)
+        ]
         candidates.sort(key=self._candidate_sort_key(request))
         for model in candidates:
             adapter = self._adapters.get(model.service_provider_id)
@@ -338,7 +454,11 @@ class ModelRouter:
         default_id = self._defaults.get(request.modality)
         if default_id:
             model = await self._db.get_registry_model_by_id(default_id)
-            if model is not None and self._problem_with(model, default_id, enabled) is None:
+            if (
+                model is not None
+                and _granted(model, grant)
+                and self._problem_with(model, default_id, enabled) is None
+            ):
                 return model
         return None
 
@@ -403,6 +523,7 @@ class ModelRouter:
         reference: RegistryModel | None,
         policy: FallbackPolicy,
         exclude: set[str],
+        grant: Grant = None,
         *,
         allow_sync: bool = True,
     ) -> list[Candidate]:
@@ -431,6 +552,11 @@ class ModelRouter:
         eligible: list[Candidate] = []
         for model in pool:
             if model.model_id in exclude:
+                continue
+            if not _granted(model, grant):
+                # Not a rejected candidate — not a candidate. A fallback that
+                # leaves the grant is the leak the grant exists to prevent, and
+                # the dry run must not list rows the project cannot see.
                 continue
             price = model.priced_at(now).ladder_price(group)
             adapter = self._adapters.get(model.service_provider_id)
@@ -480,6 +606,7 @@ class ModelRouter:
         reference: RegistryModel | None,
         policy: FallbackPolicy,
         exclude: set[str],
+        grant: Grant = None,
         *,
         allow_sync: bool = True,
     ) -> list[RegistryModel]:
@@ -487,7 +614,7 @@ class ModelRouter:
         if policy.max_steps <= 0:
             return []
         ladder = await self._ladder(
-            request, reference, policy, exclude, allow_sync=allow_sync
+            request, reference, policy, exclude, grant, allow_sync=allow_sync
         )
         chosen = [c.model for c in ladder if c.verdict == "eligible"]
         return chosen[: policy.max_steps]
@@ -544,14 +671,18 @@ class ModelRouter:
         """
         policy = request.fallback or FallbackPolicy()
         enabled = await self._db.get_enabled_provider_ids()
+        grant = await self.grant()
 
         requested: RegistryModel | None = None
         problem: _Problem | None = None
         if request.model_id:
-            requested = await self._db.get_registry_model_by_id(
-                request.model_id, active_only=False
-            )
-            if requested is not None and not requested.supports(request.task):
+            requested, allowed = await self._pinned(request.model_id, grant)
+            if not allowed:
+                problem = _Problem(
+                    f"модель {request.model_id!r} не выдана проекту",
+                    self._not_allowed(request.model_id),
+                )
+            elif requested is not None and not requested.supports(request.task):
                 problem = _Problem(
                     # The task, not the group: «не поддерживает модальность image»
                     # was both the wrong word and the wrong fact — the model does
@@ -572,14 +703,16 @@ class ModelRouter:
 
         exclude = {request.model_id} if request.model_id else set()
         ladder = await self._ladder(
-            request, requested, policy, exclude, allow_sync=False
+            request, requested, policy, exclude, grant, allow_sync=False
         )
 
         will_call = attempts[0].model if attempts else None
-        pool_total = len(
-            await self._registry.get_models(
+        pool_total = sum(
+            1
+            for m in await self._registry.get_models(
                 task=request.task.value, allow_sync=False
             )
+            if _granted(m, grant)
         )
         return {
             "task": request.task.value,
@@ -690,6 +823,14 @@ class ModelRouter:
         without waiting for the result.
         """
         t0 = time.monotonic()
+        caller = current_caller()
+        if caller is not None:
+            # The row is booked to the project the gate resolved, and a provider
+            # that asks who the application is hears the project's own site and
+            # name. Whatever the request body said about either is dropped here,
+            # once, for every entry point.
+            request.project_id = caller.project_id
+            request.app_url, request.app_name = caller.app_url, caller.app_name
         # Wall clock as well, because `t0` cannot say what hour it is and a row
         # with peak-hour pricing is charged by the clock. Taken at the start: a
         # long run that crosses into the peak is billed the rate it was quoted.
@@ -743,6 +884,7 @@ class ModelRouter:
                 client_request_id=request.client_request_id,
                 batch_id=request.batch_id,
                 app=request.app,
+                project_id=request.project_id,
             )
         )
 
@@ -783,6 +925,7 @@ class ModelRouter:
                     client_request_id=request.client_request_id,
                     batch_id=request.batch_id,
                     app=request.app,
+                    project_id=request.project_id,
                     plan_json=_steps_json(steps, dropped),
                     finished_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 ),
@@ -978,6 +1121,7 @@ class ModelRouter:
             client_request_id=request.client_request_id,
             batch_id=request.batch_id,
             app=request.app,
+            project_id=request.project_id,
             attempts=max(len(http_trace), 1),
             provider_status=_last_status(http_trace),
             provider_request_id=_provider_request_id(meta),
@@ -1130,6 +1274,7 @@ class ModelRouter:
             # effective one (site, else name).
             "app_url": request.app_url,
             "app_name": request.app_name,
+            "project_id": request.project_id,
         }
 
     @staticmethod
@@ -1184,6 +1329,7 @@ class ModelRouter:
             client_request_id=request.client_request_id,
             batch_id=request.batch_id,
             app=request.app,
+            project_id=request.project_id,
             attempts=len(trace) or None,
             provider_status=_last_status(trace)
             or getattr(exc, "provider_status", None),

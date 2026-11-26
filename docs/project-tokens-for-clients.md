@@ -4,11 +4,11 @@ For the maintainers (human or agent) of posinus, librarian and agentish.
 Reasoning: `docs/adr/0011-projects-tokens-limits.md`. Contract:
 `AGENTS/SPEC.md` → «Projects, tokens, limits».
 
-**Status: announced, not live.** The router still accepts the shared
-`AUTH_TOKEN` today. The switch happens in one deploy (wave A), with no
-transition period: from that moment a call without a project token answers
-401 until the client is updated. Prepare the change now, turn it on when the
-operator hands over the token.
+**Status: implemented, waiting for the switch.** Wave A is in the code
+(2026-11-26) and goes live with the router's next deploy, on a day the operator
+names. There is no transition period: from that deploy a call without a
+project token answers 401 until the client is updated. Prepare the change now,
+turn it on when the operator hands over the token.
 
 ## What changes
 
@@ -16,41 +16,64 @@ operator hands over the token.
    `mrp_…`, is shown once, and is sent as `Authorization: Bearer <token>` on
    every call — on `/mcp` and on `/api/v1/*` alike. The shared `AUTH_TOKEN`,
    HTTP Basic and "no credentials on loopback" all stop working.
-2. **A project may call only the models granted to it.** `list_models` and
-   `GET /api/v1/registry/models` return that list and nothing else. An
-   unpinned request is routed inside it.
+2. **A project may call only the models granted to it.** `list_models`,
+   `GET /api/v1/models`, `/registry/models`, `/registry/tree` and
+   `/capabilities` return that list and nothing else. An unpinned request is
+   routed inside it, and a fallback policy substitutes only from it. A model is
+   granted as a pair, provider and model id: `run_cli` needs the engine
+   (`codex-cli` / `claude-cli`) granted like any other model, and with a
+   project token the `model` parameter of the claude engine is refused: the
+   engine runs its default model.
 3. **`app_url` / `app_name` are no longer the identity.** The router knows the
    project from the token and keeps its site and name on the project record.
    The fields stay in every signature and are ignored; stop relying on them,
    remove them when convenient.
 4. **`external_user_id` is unchanged.** Keep sending your own end-user key.
-5. **A project may have a monthly limit in roubles** (wave D; unset at first).
+5. **What a token cannot do.** It reads its own spend (`get_usage`,
+   `GET /api/v1/usage`) and its own runs, and nothing of anybody else's. The
+   journal, the registry's edit endpoints and everything under «Подключения»
+   are the operator's and answer `operator_only`. A `client_request_id` is
+   unique inside your project.
+6. **A project may have a monthly limit in roubles** (wave D; unset at first).
+
+## Check your token first
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" https://<router>/api/v1/project
+```
+
+or the MCP tool `get_project`. Both answer the project's name, state and the
+granted models as `{provider, model_id, tasks, is_active}`. If the list lacks a
+model your code pins, tell the operator before the switch, not after.
 
 ## New answers to handle
 
 All in the usual error envelope (`error.code`; MCP tools carry the same facts
-in the message text).
+in the message text, as `[code=… log_id=…]`). The first four are live with
+wave A, the last three arrive with later waves.
 
 | Code | HTTP | Meaning | What the client should do |
 |---|---|---|---|
 | `unauthenticated` | 401 | no token, wrong or revoked | configuration fault: stop and alert, do not retry |
 | `project_suspended` | 403 | project suspended, closed or expired | same |
-| `model_not_allowed` | 403 | the pinned model is not granted | do not retry; ask for it (`request_change`) or pin a granted one |
+| `operator_only` | 403 | the endpoint is not for projects | a bug in the client: it calls an administrative endpoint |
+| `model_not_allowed` | 403 | the pinned model is not granted, or the grant has no model for the task | do not retry; ask the operator or pin a granted one. A `fallback` policy does not get around it |
 | `outside_perimeter` | 403 | the project is inside-only and pinned an external provider | do not retry |
 | `limit_exceeded` | 402 | the month's limit is spent; `hint` has limit, spent, period end | do not retry until the period ends or the limit is raised |
 | `provider_busy` | 503 | a shared server had no free slot in time | retry after `retry_after_s` |
 
-None of the first five is an outage of the router. A client that pages someone
-on "router down" must tell them apart.
+None of these except `provider_busy` is an outage of the router. A client that
+pages someone on "router down" must tell them apart.
 
 ## Asking for a change (wave E)
 
-Through the same token: MCP tools `get_project`, `request_change`,
+Until wave E a change of models goes to the operator by whatever channel you
+already use. With it, through the same token: MCP tools `request_change`,
 `list_requests`, `get_request`, `reply_request`, mirrored under
-`/api/v1/project`. `get_project` answers what the project may use right now,
-its limit and what is spent — a client that shows a model picker or a spend
-ceiling should read it instead of keeping its own copy. Answers to a request
-also arrive at the project's contact address.
+`/api/v1/project`, and `get_project` grows the limit and what is spent. A
+client that shows a model picker should read `get_project` instead of keeping
+its own copy. Answers to a request will also arrive at the project's contact
+address.
 
 ## Per client
 
@@ -102,9 +125,15 @@ also arrive at the project's contact address.
 
 ## Checklist for the switch
 
-1. Operator creates the project, fills the grant from the log, issues a token.
-2. Client is updated. agentish can deploy its header change ahead of the
-   switch: on loopback the router does not look at the header today.
-3. Router wave A is deployed; `AUTH_TOKEN` is removed from its `.env`.
-4. Each client makes one real call and the operator finds the row under the
-   project in the log.
+1. Router wave A is deployed. From this moment the three clients answer 401.
+   (Projects live in the new tables, so they cannot be created before it.)
+2. Operator, in the console under «Проекты»: creates the project, attaches the
+   application's old log rows to it («Старые записи журнала»: posinus and
+   librarian are found by their `app_url`, agentish by its `x-router-client`
+   label), adds the models those rows ran on, issues a token.
+3. Client gets the token and is switched. agentish can deploy its header change
+   ahead of step 1: on loopback the old router does not look at the header.
+4. Each client checks `get_project`, makes one real call, and the operator
+   finds the row under the project in the journal (filter «Проект»).
+5. `AUTH_TOKEN` and `WEB_AUTH_TRUST_LOOPBACK` may be removed from the router's
+   `.env` at any time: they are ignored, and startup says so in the log.

@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
 
+from router_mcp.domain.caller import require_caller
 from router_mcp.domain.errors import BadRequest, Conflict, NotConfigured, NotFound
 from router_mcp.domain.messages import (
     ATTACHMENT_ROLES,
@@ -43,10 +44,21 @@ from router_mcp.mcp_server.serialize import model_to_dict
 from router_mcp.registry.models import PriceSchedule, RegistryModel
 from router_mcp.runtime import get_core
 from router_mcp.web import capabilities, health, mcp_summary, public_blobs, retention, thumbs
+from router_mcp.web.access import api_gate, own_project, project_api
 from router_mcp.web.views import image_card, page, run_from_dispatch, run_from_log
 
-api_router = APIRouter()
+# Every route here asks who is calling, and is operator-only unless its handler
+# is marked `@project_api` (web/access.py). The blob router is not gated as a
+# whole: one of its routes is the signed public link.
+api_router = APIRouter(dependencies=[Depends(api_gate)])
 blob_router = APIRouter()
+
+
+def _narrowed(models: list[RegistryModel], grant) -> list[RegistryModel]:
+    """Rows a caller may see: all of them, or the pairs of its grant."""
+    if grant is None:
+        return models
+    return [m for m in models if (m.service_provider_id, m.model_id) in grant]
 
 # What a model input property can be called. Deliberately strict: the value is
 # stored in a comma-joined column and ends up as a key in a provider's JSON body.
@@ -230,17 +242,24 @@ class ProviderPatch(BaseModel):
 
 
 @api_router.get("/capabilities")
+@project_api
 async def api_capabilities() -> dict[str, Any]:
     """What this installation can do: the parameter matrix, the providers, what
     the server fixes, and the glossary. The console draws its forms from here
     rather than from a copy of the matrix maintained by hand."""
     core = get_core()
-    return capabilities.build(
+    payload = capabilities.build(
         core.settings,
         core.adapters,
         await core.db.get_service_providers(),
         await core.db.get_enabled_provider_ids(),
     )
+    grant = await core.router.grant()
+    if grant is None:
+        return payload
+    # A project learns about the providers it was granted a model of, and
+    # nothing about how the installation is set up.
+    return capabilities.narrowed(payload, {provider for provider, _ in grant})
 
 
 class PlanBody(BaseModel):
@@ -259,6 +278,7 @@ class PlanBody(BaseModel):
 
 
 @api_router.post("/plan")
+@project_api
 async def api_plan(body: PlanBody) -> dict[str, Any]:
     """The dry run. Nothing is sent, nothing is spent, nothing is logged.
 
@@ -283,7 +303,11 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
     )
     core = get_core()
     plan = await core.router.explain(request)
-    plan["warnings"] = _plan_warnings(core, task, plan)
+    # The warning names settings this installation lacks; that is for whoever
+    # can set them.
+    plan["warnings"] = (
+        _plan_warnings(core, task, plan) if require_caller().operator else []
+    )
     return plan
 
 
@@ -342,6 +366,7 @@ async def api_mcp_probe() -> dict[str, Any]:
 
 
 @api_router.get("/models")
+@project_api
 async def api_models(
     task: str | None = None,
     modality: str | None = None,
@@ -352,11 +377,13 @@ async def api_models(
     models = await core.registry.get_models(
         task=task, modality=modality, tier=tier, provider=provider
     )
+    models = _narrowed(models, await core.router.grant())
     items = [model_to_dict(m) for m in models]
     return page(items, total=len(items))
 
 
 @api_router.post("/chat")
+@project_api
 async def api_chat(body: ChatBody, http_request: Request) -> dict[str, Any]:
     channel, client_id = _channel(http_request)
     return await _run(
@@ -400,6 +427,7 @@ def _decision_inputs(
 
 
 @api_router.post("/decide")
+@project_api
 async def api_decide(body: DecideBody, http_request: Request) -> dict[str, Any]:
     channel, client_id = _channel(http_request)
     params: dict[str, Any] = {"questions": body.questions}
@@ -427,6 +455,7 @@ async def api_decide(body: DecideBody, http_request: Request) -> dict[str, Any]:
 
 
 @api_router.post("/image")
+@project_api
 async def api_image(body: ImageBody, http_request: Request) -> dict[str, Any]:
     channel, client_id = _channel(http_request)
     return await _run(
@@ -447,6 +476,7 @@ async def api_image(body: ImageBody, http_request: Request) -> dict[str, Any]:
 
 
 @api_router.post("/transcribe")
+@project_api
 async def api_transcribe(
     http_request: Request,
     file: UploadFile = File(...),
@@ -476,6 +506,7 @@ async def api_transcribe(
 
 
 @api_router.post("/tts")
+@project_api
 async def api_tts(body: TtsBody, http_request: Request) -> dict[str, Any]:
     params: dict[str, Any] = dict(body.params or {})
     if body.voice:
@@ -499,6 +530,7 @@ async def api_tts(body: TtsBody, http_request: Request) -> dict[str, Any]:
 
 
 @api_router.post("/cli")
+@project_api
 async def api_cli(body: CliBody, http_request: Request) -> dict[str, Any]:
     engine = body.engine.strip().lower()
     if engine not in ("codex", "claude"):
@@ -668,6 +700,7 @@ def _router_request(body: RunBody, http_request: Request | None) -> RouterReques
 
 
 @api_router.post("/runs", status_code=202)
+@project_api
 async def api_submit_run(body: RunBody, http_request: Request) -> dict[str, Any]:
     """Start a run and answer with its id, without waiting for it.
 
@@ -686,6 +719,7 @@ async def api_submit_run(body: RunBody, http_request: Request) -> dict[str, Any]
 
 
 @api_router.get("/runs")
+@project_api
 async def api_list_runs(batch_id: str | None = None, limit: int = 20) -> dict[str, Any]:
     """What this process is running now, newest first.
 
@@ -693,25 +727,30 @@ async def api_list_runs(batch_id: str | None = None, limit: int = 20) -> dict[st
     log. Anything older lives in `GET /logs`, which survives restarts.
     """
     registry = get_core().runs
-    runs = registry.list(batch_id=batch_id, limit=max(1, min(limit, 100)))
+    runs = registry.list(
+        batch_id=batch_id, limit=max(1, min(limit, 100)), project_id=own_project()
+    )
     return page([r.as_dict() for r in runs], total=len(runs))
 
 
 @api_router.get("/runs/{run_id}")
+@project_api
 async def api_get_run(run_id: str) -> dict[str, Any]:
-    return get_core().runs.get(run_id).as_dict()
+    return get_core().runs.get(run_id, project_id=own_project()).as_dict()
 
 
 @api_router.delete("/runs/{run_id}")
+@project_api
 async def api_cancel_run(run_id: str) -> dict[str, Any]:
     """Stop a run. For a CLI engine this kills the process; for an HTTP call it
     cancels the task. Either way the log row is closed as `cancelled` with the
     cost marked unknown — the provider may already have done the work."""
-    run = await get_core().runs.cancel(run_id)
+    run = await get_core().runs.cancel(run_id, project_id=own_project())
     return run.as_dict()
 
 
 @api_router.post("/blobs")
+@project_api
 async def api_upload_blob(file: UploadFile = File(...)) -> dict[str, Any]:
     """Store a file and answer with its ref, so JSON bodies can point at it.
 
@@ -740,6 +779,7 @@ def log_filters(
     model: str | None = None,
     provider: str | None = None,
     app: str | None = None,
+    project: str | None = None,
     channel: str | None = None,
     batch_id: str | None = None,
     since: str | None = None,
@@ -753,9 +793,9 @@ def log_filters(
     layer uses. One dependency, so the page and a row's neighbours cannot
     disagree about what «the same filters» means.
 
-    `user`, `model` and `app` match by substring — the console's boxes are
-    search fields, and «ort-bot» has to find every ort-bot-XXXX. `model_id`
-    stays the exact match for callers that hold a full id.
+    `user`, `model`, `app` and `project` match by substring — the console's
+    boxes are search fields, and «ort-bot» has to find every ort-bot-XXXX.
+    `model_id` stays the exact match for callers that hold a full id.
     """
     return dict(
         user_contains=user,
@@ -766,6 +806,7 @@ def log_filters(
         model_contains=model,
         provider=provider,
         app_contains=app,
+        project_contains=project,
         channel=channel,
         batch_id=batch_id,
         since=since,
@@ -901,9 +942,11 @@ async def api_notifications_test() -> dict[str, Any]:
 
 
 @api_router.get("/usage")
+@project_api
 async def api_usage(
     group_by: str = "user",
     user: str | None = None,
+    project: str | None = None,
     since: str | None = None,
     until: str | None = None,
 ) -> dict[str, Any]:
@@ -912,17 +955,23 @@ async def api_usage(
     Confirmed rates, unconfirmed rates, notional subscription money and the
     requests nobody can price are four different facts; one total hides all
     four, and `is_lower_bound` says when the sum is only a floor (§7.2).
+
+    A project token gets its own project's spend whatever `project` says; the
+    operator may name one or leave it out for the whole installation.
     """
     core = get_core()
+    project = own_project() or project
     try:
         items, totals = await core.db.get_spend(
-            group_by=group_by, external_user_id=user, since=since, until=until
+            group_by=group_by, external_user_id=user, since=since, until=until,
+            project_id=project,
         )
     except ValueError as exc:
         raise BadRequest(str(exc)) from exc
     # Per-day series for the sparkline, independent of the chosen grouping.
     daily, _ = await core.db.get_spend(
-        group_by="day", external_user_id=user, since=since, until=until
+        group_by="day", external_user_id=user, since=since, until=until,
+        project_id=project,
     )
     daily.sort(key=lambda r: r["bucket"])
     return page(
@@ -941,9 +990,11 @@ async def api_usage(
 
 
 @api_router.get("/usage/export")
+@project_api
 async def api_usage_export(
     group_by: str = "user",
     user: str | None = None,
+    project: str | None = None,
     since: str | None = None,
     until: str | None = None,
 ) -> Response:
@@ -953,7 +1004,8 @@ async def api_usage_export(
     core = get_core()
     try:
         items, _totals = await core.db.get_spend(
-            group_by=group_by, external_user_id=user, since=since, until=until
+            group_by=group_by, external_user_id=user, since=since, until=until,
+            project_id=own_project() or project,
         )
     except ValueError as exc:
         raise BadRequest(str(exc)) from exc
@@ -1083,6 +1135,7 @@ def _facets(models: list[RegistryModel]) -> dict[str, Any]:
 
 
 @api_router.get("/registry/models")
+@project_api
 async def api_registry_models(
     source: str | None = None,
     modality: str | None = None,
@@ -1102,6 +1155,7 @@ async def api_registry_models(
         tier=tier,
         active_only=False,
     )
+    models = _narrowed(models, await core.router.grant())
     if state == "active":
         models = [m for m in models if m.is_active]
     elif state == "retired":
@@ -1177,6 +1231,7 @@ def _model_param_options(model: RegistryModel) -> dict[str, list[str]]:
 
 
 @api_router.get("/registry/tree")
+@project_api
 async def api_registry_tree(
     task: str | None = None, modality: str | None = None
 ) -> dict[str, Any]:
@@ -1190,6 +1245,7 @@ async def api_registry_tree(
     models = await core.db.list_registry_models(
         task=task, modality=modality, active_only=True
     )
+    models = _narrowed(models, await core.router.grant())
     enabled = await core.db.get_enabled_provider_ids()
 
     providers: dict[str, dict[str, Any]] = {}
@@ -1487,11 +1543,174 @@ async def api_delete_model(service_provider_id: str, model_id: str) -> dict[str,
     return {"deleted": True, "service_provider_id": service_provider_id, "model_id": model_id}
 
 
+# --- projects (ADR-0011) -------------------------------------------------
+@api_router.get("/project")
+@project_api
+async def api_own_project() -> dict[str, Any]:
+    """What the calling project is and what it may use right now.
+
+    The first call a client makes with a new token: it answers whether the
+    token works and lists the grant, so a model picker on the client side reads
+    it from here instead of keeping its own copy.
+    """
+    return await get_core().projects.describe(require_caller())
+
+
+class ProjectBody(BaseModel):
+    id: str
+    name: str
+    contact_email: str | None = None
+    expires_at: str | None = None      # YYYY-MM-DD; a trial ends on a date
+    app_url: str | None = None
+    app_name: str | None = None
+
+
+class ProjectPatch(BaseModel):
+    """Only the fields that were sent are written; an explicit null clears."""
+
+    name: str | None = None
+    contact_email: str | None = None
+    status: str | None = None          # active | suspended | closed
+    expires_at: str | None = None
+    app_url: str | None = None
+    app_name: str | None = None
+
+
+class TokenBody(BaseModel):
+    label: str = ""
+
+
+class GrantBody(BaseModel):
+    """The whole grant, as explicit pairs. Replaces what was there."""
+
+    models: list[dict[str, str]]       # [{service_provider_id, model_id}]
+
+
+class AssignLogsBody(BaseModel):
+    field: str                         # "app" | "client_id"
+    value: str
+
+
+async def _project_card(project_id: str) -> dict[str, Any]:
+    core = get_core()
+    project = await core.projects.get(project_id)
+    return {
+        "project": project.as_dict(),
+        "tokens": await core.db.list_project_tokens(project_id),
+        "models": await core.db.list_project_models(project_id),
+        # What its rows in the log ran on: the list a grant is filled from.
+        "log_models": await core.db.project_log_pairs(project_id),
+    }
+
+
+@api_router.get("/projects")
+async def api_projects() -> dict[str, Any]:
+    items = await get_core().db.list_projects()
+    return page(items, total=len(items))
+
+
+@api_router.post("/projects", status_code=201)
+async def api_create_project(body: ProjectBody) -> dict[str, Any]:
+    project = await get_core().projects.create(
+        body.id,
+        body.name,
+        contact_email=body.contact_email,
+        expires_at=body.expires_at,
+        app_url=body.app_url,
+        app_name=body.app_name,
+    )
+    return await _project_card(project.id)
+
+
+@api_router.get("/projects/unassigned-logs")
+async def api_unassigned_logs() -> dict[str, Any]:
+    """Identities on log rows that belong to no project yet.
+
+    Declared before `/projects/{project_id}` so the path wins. This is the
+    cut-over tool: the applications that called before projects existed are
+    recognised here by what they used to say about themselves.
+    """
+    items = await get_core().db.unassigned_log_sources()
+    return page(items, total=len(items))
+
+
+@api_router.get("/projects/{project_id}")
+async def api_project(project_id: str) -> dict[str, Any]:
+    return await _project_card(project_id)
+
+
+@api_router.patch("/projects/{project_id}")
+async def api_patch_project(project_id: str, body: ProjectPatch) -> dict[str, Any]:
+    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    if not fields:
+        raise BadRequest("Nothing to update")
+    await get_core().projects.update(project_id, fields)
+    return await _project_card(project_id)
+
+
+@api_router.post("/projects/{project_id}/tokens", status_code=201)
+async def api_issue_token(project_id: str, body: TokenBody) -> dict[str, Any]:
+    """Issue a token. `token` in the answer is shown this once and is stored
+    nowhere: lose it and the way out is a new one."""
+    return await get_core().projects.issue_token(project_id, body.label)
+
+
+@api_router.delete("/projects/{project_id}/tokens/{token_id}")
+async def api_revoke_token(project_id: str, token_id: int) -> dict[str, Any]:
+    await get_core().projects.revoke_token(project_id, token_id)
+    return {"revoked": True, "id": token_id}
+
+
+@api_router.put("/projects/{project_id}/models")
+async def api_set_project_models(project_id: str, body: GrantBody) -> dict[str, Any]:
+    if len(body.models) > 1000:
+        raise BadRequest("Too many models in one grant (max 1000)")
+    pairs = [
+        (item.get("service_provider_id", ""), item.get("model_id", ""))
+        for item in body.models
+    ]
+    caller = require_caller()
+    await get_core().projects.set_models(
+        project_id, pairs, granted_by=caller.user or caller.project_id
+    )
+    return await _project_card(project_id)
+
+
+@api_router.post("/projects/{project_id}/assign-logs")
+async def api_assign_logs(project_id: str, body: AssignLogsBody) -> dict[str, Any]:
+    """Attach the unowned log rows that carry this identity to the project."""
+    count = await get_core().projects.assign_logs(project_id, body.field, body.value)
+    return {"assigned": count} | await _project_card(project_id)
+
+
 # --- blob serving -------------------------------------------------------
 # Only these render in the browser. Everything else downloads: a caller can put
 # an `.html` payload into a response, and serving it inline would run it on the
 # same origin as the console, behind the operator's login session.
-INLINE_MIME_PREFIXES = ("image/", "audio/")
+#
+# And "an image" is not enough of a reason to render: SVG is an image that
+# carries script. A project token can upload a file and attach it to a run, the
+# picture then appears in the operator's «Картинки», and one click would open
+# it as a document of this origin with the operator's session (found in the
+# review of ADR-0011's wave A). So the set is closed — raster pictures and
+# audio — and every blob is served sandboxed on top of that: a document the
+# browser does render gets no script and an opaque origin.
+INLINE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+BLOB_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+
+
+def _renders_inline(mime: str) -> bool:
+    return mime in INLINE_IMAGE_MIMES or mime.startswith("audio/")
+
+
+def _blob_headers(ref: str, mime: str) -> dict[str, str]:
+    return {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": (
+            f'{"inline" if _renders_inline(mime) else "attachment"}; filename="{ref}"'
+        ),
+        "Content-Security-Policy": BLOB_CSP,
+    }
 
 
 # HEAD as well as GET: Replicate's gateway probes an input URL before taking the
@@ -1524,7 +1743,8 @@ async def serve_public_blob(
     return response
 
 
-@blob_router.get("/blobs/{ref}")
+@blob_router.get("/blobs/{ref}", dependencies=[Depends(api_gate)])
+@project_api
 async def serve_blob(ref: str, request: Request) -> Response:
     core = get_core()
     if not core.blobs.exists(ref):
@@ -1534,12 +1754,7 @@ async def serve_blob(ref: str, request: Request) -> Response:
     except ValueError as exc:
         raise BadRequest(str(exc)) from exc
     mime = core.blobs.mime_of(ref)
-    inline = mime.startswith(INLINE_MIME_PREFIXES)
-    headers = {
-        "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": (
-            f'{"inline" if inline else "attachment"}; filename="{ref}"'
-        ),
+    headers = _blob_headers(ref, mime) | {
         # Blob content is immutable — the ref is generated per payload — so the
         # browser may keep it forever. Range support lets the audio player seek
         # instead of refetching the whole file.
@@ -1554,7 +1769,8 @@ async def serve_blob(ref: str, request: Request) -> Response:
     return Response(content=data, media_type=mime, headers=headers)
 
 
-@blob_router.get("/blobs/{ref}/thumb")
+@blob_router.get("/blobs/{ref}/thumb", dependencies=[Depends(api_gate)])
+@project_api
 async def serve_thumbnail(ref: str) -> Response:
     """A small copy of a stored image, for the gallery and the entry window.
 
@@ -1566,7 +1782,9 @@ async def serve_thumbnail(ref: str) -> Response:
     if not core.blobs.exists(ref):
         raise NotFound("Blob not found")
     mime = core.blobs.mime_of(ref)
-    if not mime.startswith("image/"):
+    if mime not in INLINE_IMAGE_MIMES:
+        # Raster pictures only. The fallback below hands back the original
+        # bytes, and for an SVG that would be the script again.
         raise NotFound("Not an image")
     thumb = thumbs.cached(ref)
     if thumb is None:
@@ -1582,9 +1800,7 @@ async def serve_thumbnail(ref: str) -> Response:
     return Response(
         content=body,
         media_type=thumb_mime,
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f'inline; filename="{ref}"',
+        headers=_blob_headers(ref, thumb_mime) | {
             "Cache-Control": "public, max-age=31536000, immutable",
         },
     )

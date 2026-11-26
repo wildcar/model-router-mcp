@@ -25,9 +25,16 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     db_path: str = Field(default=str(DATA_DIR / "router.db"), alias="DB_PATH")
     blob_dir: str = Field(default=str(DATA_DIR / "blobs"), alias="BLOB_DIR")
-    # When set, requests to /mcp must carry `Authorization: Bearer <AUTH_TOKEN>`.
-    # The web console/API is guarded separately (WEB_AUTH_* below); /health is open.
-    auth_token: str | None = Field(default=None, alias="AUTH_TOKEN")
+    # There is no shared token: `/mcp` and `/api/v1` take a project's own
+    # `Authorization: Bearer mrp_…` (ADR-0011), issued in the console under
+    # «Проекты». The two settings that used to let a caller in are still
+    # declared, because an unknown key in `.env` stops the service from
+    # starting and both are in every deployed file; nothing reads them, and
+    # bootstrap says so in the log.
+    retired_auth_token: str | None = Field(default=None, alias="AUTH_TOKEN")
+    retired_trust_loopback: str | None = Field(
+        default=None, alias="WEB_AUTH_TRUST_LOOPBACK"
+    )
     # Extra Host headers /mcp accepts, comma-separated (e.g. the public domain
     # nginx forwards as `Host`). The MCP SDK guards against DNS rebinding and
     # otherwise answers 421 to anything but 127.0.0.1/localhost/[::1].
@@ -35,17 +42,14 @@ class Settings(BaseSettings):
 
     # --- Web console login ------------------------------------------------
     # An htpasswd file (apr1 / bcrypt / {SHA} lines) whose users may sign in to
-    # the console on /login. Unset means the console is not gated by the app at
-    # all — local dev, or an nginx in front that still does Basic auth.
+    # the console on /login. Unset means the console — pages and `/api/v1`
+    # without a token — is open to whoever reaches the port: local development
+    # only. `/mcp` asks for a project token either way.
     web_auth_htpasswd: str | None = Field(default=None, alias="WEB_AUTH_HTPASSWD")
     # Signs the session cookie. Unset: a random key is generated once and kept
     # next to the database, so sessions survive a restart.
     web_auth_secret: str | None = Field(default=None, alias="WEB_AUTH_SECRET")
     web_auth_session_days: int = Field(default=30, alias="WEB_AUTH_SESSION_DAYS")
-    # A request that reaches the app straight on loopback, without the
-    # X-Real-IP that nginx adds, is a neighbouring service on this host (they
-    # call 127.0.0.1:8088/api directly); it was never behind Basic auth either.
-    web_auth_trust_loopback: bool = Field(default=True, alias="WEB_AUTH_TRUST_LOOPBACK")
 
     # --- HTTP defaults --------------------------------------------------
     http_timeout_seconds: float = Field(default=60.0, alias="HTTP_TIMEOUT_SECONDS")

@@ -12,7 +12,9 @@ import asyncio
 import contextlib
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
+from typing import Awaitable, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -21,13 +23,20 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from router_mcp.bootstrap import build_core
 from router_mcp.config import Settings, load_settings
-from router_mcp.domain.errors import RouterError
+from router_mcp.domain.caller import CONSOLE, Caller, reset_caller, set_caller
+from router_mcp.domain.errors import RouterError, Unauthenticated
 from router_mcp.logging_config import setup_logging
 from router_mcp.mcp_server.tools import mcp
-from router_mcp.runtime import set_core
+from router_mcp.runtime import get_core, set_core
 from router_mcp.web import retention
 from router_mcp.web.api import api_router, blob_router
-from router_mcp.web.auth import COOKIE_NAME, WebAuth, auth_router, login_redirect
+from router_mcp.web.auth import (
+    COOKIE_NAME,
+    WebAuth,
+    auth_router,
+    is_open_path,
+    login_redirect,
+)
 from router_mcp.web.pages import pages_router
 from router_mcp.web.views import error_envelope
 
@@ -72,71 +81,111 @@ class McpTrailingSlashMiddleware:
         await self.app(scope, receive, send)
 
 
-class McpBearerAuthMiddleware:
-    """Pure-ASGI gate: require `Authorization: Bearer <token>` on /mcp.
+Authenticate = Callable[[str], Awaitable[Caller]]
 
-    Implemented as raw ASGI (not BaseHTTPMiddleware) so it never buffers the
-    streamable-HTTP/SSE response body — valid requests pass through untouched.
-    The web console/API is guarded by WebAuthMiddleware; /health stays open. When
-    no token is configured (local dev) this is a no-op.
+# Where a program may come with a project token. Everything else behind the
+# gate is a console page, which only a browser session opens.
+_API_PREFIXES = ("/api/", "/blobs/")
+
+
+def _bearer_token(scope) -> str | None:
+    for name, value in scope.get("headers") or []:
+        if name == b"authorization":
+            scheme, _, token = value.decode("latin-1").partition(" ")
+            if scheme.lower() == "bearer" and token.strip():
+                return token.strip()
+            return None
+    return None
+
+
+class GateMiddleware:
+    """The one way in (ADR-0011): who is calling is settled here, once.
+
+    - `/mcp` takes a project token and nothing else. Not a console session and
+      not an installation with no console login either: MCP is how programs
+      call, and a program is always a project.
+    - `/api/*` and `/blobs/*` take a project token, or the console's session.
+      With a session (or with no console login configured at all — local
+      development) the caller is the operator, booked to the built-in project
+      `console`.
+    - a console page takes the session; without one it redirects to /login.
+    - `/health`, `/login`, the login page's stylesheets and the signed blob
+      links stay open.
+
+    The resolved caller is published in a ContextVar for the handler; what a
+    project token may then *do* is the handler's side (`web/access.py`) and
+    the router's (the grant).
+
+    Raw ASGI, not BaseHTTPMiddleware: streamable HTTP and long CLI runs stream
+    their bodies, and a refusal must drain the request first (see
+    `_drain_request_body`).
     """
 
-    def __init__(self, app, token: str | None) -> None:
-        self.app = app
-        self.token = token
-
-    async def __call__(self, scope, receive, send) -> None:
-        if self.token and scope.get("type") == "http":
-            path = scope.get("path", "")
-            if path == "/mcp" or path.startswith("/mcp/"):
-                headers = dict(scope.get("headers") or [])
-                auth = headers.get(b"authorization", b"").decode()
-                scheme, _, value = auth.partition(" ")
-                if scheme.lower() != "bearer" or value.strip() != self.token:
-                    await _drain_request_body(receive)
-                    response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
-                    await response(scope, receive, send)
-                    return
-        await self.app(scope, receive, send)
-
-class WebAuthMiddleware:
-    """Pure-ASGI gate for the console and its API: a session from /login.
-
-    A page asked for without a session redirects to /login and comes back after
-    it; anything else (the JSON API, blobs, a POST) answers 401 in the API's
-    error envelope, which the console turns into the same redirect. Raw ASGI
-    for the reason McpBearerAuthMiddleware gives: CLI runs stream their bodies.
-    No-op when WEB_AUTH_HTPASSWD is unset.
-    """
-
-    def __init__(self, app, auth: WebAuth | None) -> None:
+    def __init__(self, app, auth: WebAuth | None, authenticate: Authenticate) -> None:
         self.app = app
         self.auth = auth
+        self.authenticate = authenticate
 
     async def __call__(self, scope, receive, send) -> None:
-        auth = self.auth
-        if auth is None or scope.get("type") != "http":
+        if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if auth.is_open_path(path) or auth.is_local_caller(scope):
+        if is_open_path(path):
             await self.app(scope, receive, send)
             return
-        request = Request(scope)
-        if auth.session_user(request.cookies.get(COOKIE_NAME)):
-            await self.app(scope, receive, send)
+
+        is_mcp = path == "/mcp" or path.startswith("/mcp/")
+        is_api = path.startswith(_API_PREFIXES)
+        token = _bearer_token(scope) if (is_mcp or is_api) else None
+        if token is not None:
+            try:
+                caller = await self.authenticate(token)
+            except RouterError as exc:
+                await self._refuse(scope, receive, send, exc)
+                return
+            await self._call_as(caller, scope, receive, send)
             return
-        await _drain_request_body(receive)
-        is_page = scope.get("method") == "GET" and not path.startswith(("/api/", "/blobs/"))
-        if is_page:
+        if is_mcp:
+            await self._refuse(
+                scope, receive, send,
+                Unauthenticated("A project token is required: Authorization: Bearer mrp_…"),
+            )
+            return
+
+        auth = self.auth
+        user = None
+        if auth is not None:
+            user = auth.session_user(Request(scope).cookies.get(COOKIE_NAME))
+        if auth is None or user:
+            if is_api:
+                await self._call_as(replace(CONSOLE, user=user), scope, receive, send)
+            else:
+                await self.app(scope, receive, send)
+            return
+
+        if scope.get("method") == "GET" and not is_api:
+            await _drain_request_body(receive)
             query = scope.get("query_string", b"").decode("latin-1")
             response = RedirectResponse(login_redirect(path, query), status_code=303)
-        else:
-            response = JSONResponse(
-                {"error": {"code": "unauthenticated", "message": "Нужно войти в консоль.",
-                           "retriable": False}},
-                status_code=401,
-            )
+            await response(scope, receive, send)
+            return
+        await self._refuse(
+            scope, receive, send,
+            Unauthenticated("Нужно войти в консоль или передать токен проекта."),
+        )
+
+    async def _call_as(self, caller: Caller, scope, receive, send) -> None:
+        marker = set_caller(caller)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_caller(marker)
+
+    @staticmethod
+    async def _refuse(scope, receive, send, exc: RouterError) -> None:
+        await _drain_request_body(receive)
+        response = JSONResponse(error_envelope(exc), status_code=exc.http_status)
         await response(scope, receive, send)
 
 
@@ -253,10 +302,15 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="model-router-mcp", lifespan=lifespan)
     app.state.web_auth = WebAuth.from_settings(settings)
 
-    # Session gate for the console (no-op when WEB_AUTH_HTPASSWD is unset).
-    app.add_middleware(WebAuthMiddleware, auth=app.state.web_auth)
-    # Bearer-token gate for /mcp (no-op when AUTH_TOKEN is unset).
-    app.add_middleware(McpBearerAuthMiddleware, token=settings.auth_token)
+    async def authenticate(token: str) -> Caller:
+        # Looked up per request: the core is built in the lifespan, after the
+        # middleware stack exists.
+        return await get_core().projects.authenticate(token)
+
+    # Who is calling: a project token, or the console's session.
+    app.add_middleware(
+        GateMiddleware, auth=app.state.web_auth, authenticate=authenticate
+    )
     # Outermost, so nothing ever sees a slash-less /mcp and redirects it.
     app.add_middleware(McpTrailingSlashMiddleware)
 

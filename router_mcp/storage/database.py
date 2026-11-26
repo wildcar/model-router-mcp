@@ -9,6 +9,8 @@ Tables:
   registry_models    — catalog + manual model rows (3-level mapping + pricing)
   subscriptions      — monthly pools for amortization (hook; not billed in v1)
   request_logs       — per-request/response log keyed by external_user_id
+  projects, project_tokens, project_models — who may call and what
+                       (ADR-0011; the queries live in storage/projects.py)
 """
 
 from __future__ import annotations
@@ -22,9 +24,11 @@ from typing import Any
 
 import aiosqlite
 
+from router_mcp.domain.caller import CONSOLE_PROJECT_ID
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.registry.models import PriceSchedule, RegistryModel
+from router_mcp.storage.projects import PROJECTS_SCHEMA, ProjectTables
 
 
 def _now() -> str:
@@ -110,6 +114,10 @@ class RequestLogRecord:
     # two: the journal filters by "which app", and the split lives in the
     # request snapshot for the rows that need it.
     app: str | None = None
+    # The project the request arrived as (ADR-0011): resolved from the token by
+    # the gate, never supplied by the caller. Null on rows written before
+    # projects existed and on runs started inside this process.
+    project_id: str | None = None
     # Execution detail the console's timeline and error card need.
     attempts: int | None = None  # HTTP tries inside the successful provider attempt
     provider_status: int | None = None  # last upstream HTTP status
@@ -315,7 +323,7 @@ def _json_object(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-class Database:
+class Database(ProjectTables):
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
@@ -473,6 +481,7 @@ class Database:
                     client_request_id TEXT,
                     batch_id TEXT,
                     app TEXT,
+                    project_id TEXT,
                     attempts INTEGER,
                     provider_status INTEGER,
                     provider_request_id TEXT,
@@ -488,10 +497,14 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_registry_models_tier ON registry_models(tier);
                 CREATE INDEX IF NOT EXISTS idx_registry_models_sp ON registry_models(service_provider_id, is_active);
                 """
+                + PROJECTS_SCHEMA
             )
             await conn.commit()
         await self._add_missing_columns()
         await self._create_log_indexes()
+        # The project every console run is booked to. Built in, so a fresh
+        # installation has somebody to be before the first project is created.
+        await self.ensure_project(CONSOLE_PROJECT_ID, "Консоль", all_models=True)
 
     # Indexes over request_logs live after the column migration: some of them
     # cover columns a deployed database only grows in `_add_missing_columns`.
@@ -511,6 +524,10 @@ class Database:
         # hot path of the multi-model mode.
         "CREATE INDEX IF NOT EXISTS idx_request_logs_client_request "
         "ON request_logs(client_request_id)",
+        # A project token reads its own rows and nothing else, and the journal
+        # filters by project the way it used to filter by application.
+        "CREATE INDEX IF NOT EXISTS idx_request_logs_project "
+        "ON request_logs(project_id, id DESC)",
         # Not on request_logs, but it belongs in this batch rather than in the
         # CREATE TABLE script: on a deployed database the column it covers only
         # appears during `_add_missing_columns`, which runs after that script.
@@ -613,6 +630,11 @@ class Database:
             # The provider's own figure, lifted out of the usage JSON so SQL can
             # compare it with `cost_usd`. Backfilled below.
             "provider_cost_usd": "REAL",
+            # ADR-0011. Null on every earlier row except the console's own:
+            # those are attached below, the applications' rows by the operator
+            # from «Проекты», because only a human knows which project an
+            # `app` value became.
+            "project_id": "TEXT",
         },
     }
 
@@ -681,6 +703,14 @@ class Database:
                                       AND l.status = 'ok'
                                 )
                                 """
+                            )
+                        elif table == "request_logs" and name == "project_id":
+                            # The console marks its calls with the `ui` channel,
+                            # and the console is one project.
+                            await conn.execute(
+                                "UPDATE request_logs SET project_id = ? "
+                                "WHERE channel = 'ui'",
+                                (CONSOLE_PROJECT_ID,),
                             )
                         elif table == "request_logs" and name == "task":
                             # One value per row here, so a plain map is enough.
@@ -1176,17 +1206,25 @@ class Database:
             return cur.rowcount or 0
 
     async def find_log_by_client_request_id(
-        self, client_request_id: str
+        self, client_request_id: str, *, project_id: str | None = None
     ) -> dict[str, Any] | None:
         """The row a repeated `client_request_id` already produced.
 
         Idempotency is the point: a double-submitted form, or a client retrying
         after a dropped connection, must not spend the money twice.
+
+        The key is the caller's own, so it is looked up inside the caller's
+        project: two applications may both number their requests from one, and
+        neither may read the other's answer by guessing a key.
         """
+        scope, params = "", [client_request_id]
+        if project_id is not None:
+            scope = " AND project_id = ?"
+            params.append(project_id)
         row = await self._fetchone(
-            "SELECT * FROM request_logs WHERE client_request_id = ? "
+            f"SELECT * FROM request_logs WHERE client_request_id = ?{scope} "
             "ORDER BY id DESC LIMIT 1",
-            (client_request_id,),
+            tuple(params),
         )
         return dict(row) if row is not None else None
 
@@ -1198,6 +1236,7 @@ class Database:
         "id", "created_at", "external_user_id", "modality", "task", "service_provider_id",
         "model_provider", "model_id", "requested_model_id", "fallback_reason",
         "status", "error_message", "error_code", "channel", "tool", "client_id", "batch_id", "app",
+        "project_id",
         "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens",
         "reasoning_tokens", "audio_seconds", "compute_seconds", "images", "characters",
         "cost_usd", "cost_source", "pricing_mode", "provider_cost_usd",
@@ -1235,6 +1274,8 @@ class Database:
         model_contains: str | None = None,
         provider: str | None = None,
         app_contains: str | None = None,
+        project_id: str | None = None,
+        project_contains: str | None = None,
     ) -> tuple[list[str], list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -1270,6 +1311,14 @@ class Database:
         if app_contains:
             clauses.append("instr(lower(app), lower(?)) > 0")
             params.append(app_contains)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        # The journal's box, a search field like its neighbours: «pos» finds
+        # posinus. The exact match above is for callers that hold the id.
+        if project_contains:
+            clauses.append("instr(lower(project_id), lower(?)) > 0")
+            params.append(project_contains)
         if channel:
             clauses.append("channel = ?")
             params.append(channel)
@@ -1323,6 +1372,8 @@ class Database:
         model_contains: str | None = None,
         provider: str | None = None,
         app_contains: str | None = None,
+        project_id: str | None = None,
+        project_contains: str | None = None,
         before_id: int | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
@@ -1349,6 +1400,8 @@ class Database:
             model_contains=model_contains,
             provider=provider,
             app_contains=app_contains,
+            project_id=project_id,
+            project_contains=project_contains,
         )
         if before_id is not None:
             clauses.append("id < ?")
@@ -1382,6 +1435,8 @@ class Database:
         model_contains: str | None = None,
         provider: str | None = None,
         app_contains: str | None = None,
+        project_id: str | None = None,
+        project_contains: str | None = None,
     ) -> int:
         clauses, params = self._log_filters(
             external_user_id=external_user_id,
@@ -1401,6 +1456,8 @@ class Database:
             model_contains=model_contains,
             provider=provider,
             app_contains=app_contains,
+            project_id=project_id,
+            project_contains=project_contains,
         )
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         row = await self._fetchone(
@@ -1415,6 +1472,7 @@ class Database:
         "model": "model_id",
         "provider": "service_provider_id",
         "app": "app",
+        "project": "project_id",
     }
 
     async def suggest_log_values(
@@ -1522,7 +1580,7 @@ class Database:
     # What the gallery reads per row: the caption and the refs. `request_json`
     # is here because the request's pictures live only in the snapshot.
     IMAGE_LIST_COLUMNS = (
-        "id", "created_at", "external_user_id", "app", "service_provider_id",
+        "id", "created_at", "external_user_id", "app", "project_id", "service_provider_id",
         "model_id", "task", "status", "request_text", "request_ref", "request_json",
         "response_ref",
     )
@@ -1573,6 +1631,7 @@ class Database:
         "provider": "service_provider_id",
         "channel": "channel",
         "app": "app",
+        "project": "project_id",
         "day": "substr(created_at, 1, 10)",
     }
 
@@ -1592,6 +1651,7 @@ class Database:
         external_user_id: str | None = None,
         since: str | None = None,
         until: str | None = None,
+        project_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Spend grouped one way, plus the totals split by how much to trust them.
 
@@ -1608,6 +1668,9 @@ class Database:
         if external_user_id:
             clauses.append("external_user_id = ?")
             params.append(external_user_id)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
         if since:
             clauses.append("created_at >= ?")
             params.append(since)
@@ -1739,13 +1802,20 @@ class Database:
         return [dict(r) for r in rows]
 
     async def get_usage(
-        self, *, external_user_id: str | None = None, since: str | None = None
+        self,
+        *,
+        external_user_id: str | None = None,
+        since: str | None = None,
+        project_id: str | None = None,
     ) -> list[UsageRow]:
         clauses: list[str] = []
         params: list[Any] = []
         if external_user_id:
             clauses.append("external_user_id = ?")
             params.append(external_user_id)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
         if since:
             clauses.append("created_at >= ?")
             params.append(since)

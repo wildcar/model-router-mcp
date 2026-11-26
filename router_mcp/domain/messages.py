@@ -162,17 +162,21 @@ class RouterRequest:
     tool: str | None = None  # MCP tool name, when the call came through /mcp
     client_id: str | None = None  # caller-supplied label; untrusted, like the user id
     client_request_id: str | None = None  # caller's idempotency key
-    # Which application is asking. The site it runs on is the identity of
-    # record; a plain name is the fallback for apps that have none. Both are
-    # caller-supplied and untrusted — a grouping key like `external_user_id` —
-    # and they are forwarded to providers that take such a parameter
-    # (OpenRouter's HTTP-Referer / X-Title).
+    # What a provider is told when it asks who the application is (OpenRouter's
+    # HTTP-Referer / X-Title): the site it runs on, else a plain name. Since
+    # ADR-0011 these are fields of the project — the router overwrites them
+    # from the caller, and whatever a request body carried is ignored. Only a
+    # request made inside this process, with no caller, keeps its own.
     app_url: str | None = None
     app_name: str | None = None
     # Set when one operator action fanned out into several runs (the
     # multi-model mode). Grouping happens by this key rather than by timestamp,
     # which cannot tell two runs of one batch from two batches a second apart.
     batch_id: str | None = None
+    # The project this request runs as (ADR-0011). Written by the router from
+    # the caller the gate resolved, never by an entry point and never from the
+    # request body: it is what the log row is booked to.
+    project_id: str | None = None
 
     @property
     def modality(self) -> Modality:

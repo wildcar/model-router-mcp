@@ -1,0 +1,241 @@
+"""The rules around a project: its token, its record, its grant.
+
+Storage is `storage/projects.py`; the gate that calls `authenticate` is in
+`app.py`; the place a grant is enforced is `routing/router.py`. This module is
+what the three share and what the console's «Проекты» screen administers.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import time
+from typing import Any
+
+from router_mcp.domain.caller import CONSOLE_PROJECT_ID, Caller
+from router_mcp.domain.errors import (
+    BadRequest,
+    Conflict,
+    NotFound,
+    ProjectSuspended,
+    Unauthenticated,
+)
+from router_mcp.storage.database import Database
+from router_mcp.storage.projects import (
+    LOG_SOURCE_FIELDS,
+    PROJECT_STATUSES,
+    ProjectRecord,
+)
+
+TOKEN_PREFIX = "mrp_"
+# How much of a token the console may show again: enough to tell two apart,
+# nowhere near enough to use.
+_SHOWN_CHARS = len(TOKEN_PREFIX) + 6
+# A slug: it goes into URLs, log rows and e-mail subjects.
+_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# `last_used_at` answers «этим токеном ещё пользуются?»; a write per request
+# would put every call behind the database's write lock to keep a minute hand.
+_TOUCH_EVERY_S = 60.0
+
+
+def new_token() -> str:
+    """`mrp_` + 32 random bytes. Shown once; only its hash is kept."""
+    return TOKEN_PREFIX + secrets.token_urlsafe(32)
+
+
+def hash_token(token: str) -> str:
+    # Unsalted on purpose: the input is 256 random bits, not a password, and
+    # the lookup has to be by the hash itself.
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _clean(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+class ProjectService:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+        self._touched: dict[int, float] = {}
+
+    # --- the gate ---------------------------------------------------------
+    async def authenticate(self, token: str) -> Caller:
+        """The project a Bearer token speaks for.
+
+        One answer for "no such token" and "revoked": the caller cannot do
+        anything different about them, and telling them apart would confirm
+        that a leaked token used to be real.
+        """
+        found = None
+        if token.startswith(TOKEN_PREFIX):
+            found = await self._db.find_project_by_token_hash(hash_token(token))
+        if found is None:
+            raise Unauthenticated("Unknown or revoked project token")
+        project, token_id = found
+        problem = project.problem()
+        if problem is not None:
+            raise ProjectSuspended(f"{problem}; ask the operator")
+        now = time.monotonic()
+        if now - self._touched.get(token_id, -_TOUCH_EVERY_S) >= _TOUCH_EVERY_S:
+            self._touched[token_id] = now
+            await self._db.touch_project_token(token_id)
+        return Caller(
+            project_id=project.id,
+            name=project.name,
+            operator=False,
+            all_models=project.all_models,
+            app_url=project.app_url,
+            app_name=project.app_name,
+        )
+
+    async def describe(self, caller: Caller) -> dict[str, Any]:
+        """What a project is told about itself: the record and the grant.
+
+        No tokens, no contact address of anybody else, nothing about other
+        projects. `all_models` projects (the console) hold the registry, which
+        is said in a word rather than listed.
+        """
+        project = await self.get(caller.project_id)
+        return {
+            "id": project.id,
+            "name": project.name,
+            "status": project.status,
+            "expires_at": project.expires_at,
+            "app_url": project.app_url,
+            "app_name": project.app_name,
+            "all_models": project.all_models,
+            "models": [
+                {
+                    "provider": m["service_provider_id"],
+                    "model_id": m["model_id"],
+                    "display_name": m["display_name"],
+                    "tasks": m["tasks"],
+                    # False: retired by its provider. None: no such row any more.
+                    "is_active": m["is_active"],
+                }
+                for m in await self._db.list_project_models(project.id)
+            ],
+        }
+
+    # --- records ----------------------------------------------------------
+    async def get(self, project_id: str) -> ProjectRecord:
+        project = await self._db.get_project(project_id)
+        if project is None:
+            raise NotFound(f"Проект {project_id!r} не найден")
+        return project
+
+    async def create(self, project_id: str, name: str, **fields: Any) -> ProjectRecord:
+        project_id = project_id.strip().lower()
+        if not _ID_RE.fullmatch(project_id):
+            raise BadRequest(
+                "Идентификатор проекта: от 2 до 40 знаков, латинские буквы в нижнем "
+                "регистре, цифры и дефис, первым идёт буква или цифра"
+            )
+        name = name.strip()
+        if not name:
+            raise BadRequest("У проекта должно быть название")
+        project = await self._db.create_project(
+            project_id, name, **self._validated(fields)
+        )
+        if project is None:
+            raise Conflict(f"Проект {project_id!r} уже есть")
+        return project
+
+    async def update(self, project_id: str, fields: dict[str, Any]) -> ProjectRecord:
+        project = await self.get(project_id)
+        fields = self._validated(fields)
+        if project.id == CONSOLE_PROJECT_ID:
+            # Only what is shown: the name and the address. Suspending or
+            # expiring the console's own project would lock the operator out of
+            # «Прогон» with no screen left to undo it from; and its runs go out
+            # as the router itself, so a site or an application name set here
+            # would be a field that changes nothing.
+            fixed = sorted(set(fields) - {"name", "contact_email"})
+            if fixed:
+                raise BadRequest(
+                    "У встроенного проекта консоли меняются только название и почта; "
+                    f"нельзя изменить: {', '.join(fixed)}"
+                )
+        if "name" in fields and not fields["name"]:
+            raise BadRequest("У проекта должно быть название")
+        updated = await self._db.update_project(project_id, fields)
+        assert updated is not None
+        return updated
+
+    @staticmethod
+    def _validated(fields: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key == "status":
+                if value not in PROJECT_STATUSES:
+                    raise BadRequest(
+                        f"Неизвестное состояние {value!r}; допустимые: "
+                        f"{', '.join(PROJECT_STATUSES)}"
+                    )
+                out[key] = value
+            elif key == "expires_at":
+                value = _clean(value)
+                if value is not None and not _DATE_RE.fullmatch(value):
+                    raise BadRequest("Срок действия задаётся датой: ГГГГ-ММ-ДД")
+                out[key] = value
+            elif key == "contact_email":
+                value = _clean(value)
+                if value is not None and ("@" not in value or " " in value):
+                    raise BadRequest(f"Не похоже на адрес почты: {value!r}")
+                out[key] = value
+            elif key == "name":
+                out[key] = str(value or "").strip()
+            else:
+                out[key] = _clean(value)
+        return out
+
+    # --- tokens -----------------------------------------------------------
+    async def issue_token(self, project_id: str, label: str = "") -> dict[str, Any]:
+        """A new token. The returned `token` is the only time it exists in
+        clear; after this call nothing in the installation can show it again."""
+        project = await self.get(project_id)
+        if project.id == CONSOLE_PROJECT_ID:
+            # The console is a session, not a program. A token here would be a
+            # key to every model with no grant to bound it.
+            raise BadRequest(
+                "У встроенного проекта консоли токенов нет: заведите проект с "
+                "нужными моделями"
+            )
+        token = new_token()
+        row = await self._db.create_project_token(
+            project_id, hash_token(token), token[:_SHOWN_CHARS], label.strip()[:100]
+        )
+        return row | {"token": token}
+
+    async def revoke_token(self, project_id: str, token_id: int) -> None:
+        if not await self._db.revoke_project_token(project_id, token_id):
+            raise NotFound("Токен не найден или уже отозван")
+        self._touched.pop(token_id, None)
+
+    # --- the grant --------------------------------------------------------
+    async def set_models(
+        self, project_id: str, pairs: list[tuple[str, str]], *, granted_by: str | None
+    ) -> list[dict[str, Any]]:
+        await self.get(project_id)
+        cleaned: list[tuple[str, str]] = []
+        for provider, model_id in pairs:
+            provider, model_id = (provider or "").strip(), (model_id or "").strip()
+            if not provider or not model_id:
+                raise BadRequest("Каждая модель задаётся парой: поставщик и идентификатор")
+            cleaned.append((provider, model_id))
+        await self._db.set_project_models(project_id, cleaned, granted_by=granted_by)
+        return await self._db.list_project_models(project_id)
+
+    # --- attaching the past -----------------------------------------------
+    async def assign_logs(self, project_id: str, field: str, value: str) -> int:
+        await self.get(project_id)
+        if field not in LOG_SOURCE_FIELDS:
+            raise BadRequest(
+                f"Неизвестное поле {field!r}; допустимые: {', '.join(LOG_SOURCE_FIELDS)}"
+            )
+        if not value:
+            raise BadRequest("Не задано значение, по которому искать записи")
+        return await self._db.assign_logs_to_project(project_id, field, value)

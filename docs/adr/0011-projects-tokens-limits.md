@@ -1,6 +1,6 @@
 # ADR-0011: A project is the caller — its own token, its own models, its own limit
 
-**Status:** Proposed
+**Status:** Accepted (owner, 2026-11-26). Wave A is implemented; B–G are not.
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -333,6 +333,72 @@ The cut-over in wave A: the operator creates the projects, fills each grant
 from the log («модели, которые это приложение вызывало»), hands over the
 tokens; old rows are attached to a project by their `app` value. Between the
 deploy and each client's own change that client gets 401.
+
+### Wave A as built (2026-11-26)
+
+Where the code settled something this document left open, or went a step
+aside from it:
+
+- **`/mcp` is never open.** It takes a project token even on an installation
+  whose console has no login. Only `/api/*` falls back to "the operator" there,
+  and only because a console without a login is already open to whoever
+  reaches the port.
+- **The two retired settings still load.** `AUTH_TOKEN` and
+  `WEB_AUTH_TRUST_LOOPBACK` are in every deployed `.env`, and an unknown key
+  stops the service from starting. They stay declared, are read by nothing,
+  and startup warns about each.
+- **A project token is closed out by default.** A route is operator-only
+  unless its handler is marked; the new code is `operator_only` (403). A test
+  pins the marked set against the route table.
+- **An unknown id and an ungranted one are the same answer** for a project,
+  `model_not_allowed`: telling them apart would let a token enumerate the
+  registry. A fallback policy does not turn the refusal into a substitution.
+- **`get_project` came forward from wave E**, in its read-only part (record
+  and grant, no limit yet): a client needs one call that says whether its
+  token works and what it holds, and the cut-over checklist is built on it.
+  The hint on `model_not_allowed` points at it until `request_change` exists.
+- **The projects table has only the columns wave A uses.** `perimeter_only`,
+  `limit_rub` and `alert_thresholds` arrive with waves B and D through the
+  existing column migration, so no screen shows a field that does nothing.
+- **Old rows are attached by `app` or by `client_id`.** agentish never sent
+  `app_url`; it is recognisable by its `X-Router-Client` label only. The
+  console's own rows (`channel = 'ui'`) are attached by the migration.
+- **Not bounded by the grant:** a model an adapter picks for itself while
+  serving a granted one (codex-oauth chooses the text model that leads an
+  image request; Deepgram falls back to `nova-2` when the key may not use the
+  model asked for, and now says so in the log). The row the project addressed
+  is the granted one; the helper is the adapter's business. Stated here so it
+  is a decision and not a gap.
+
+An independent review of the change, before it was committed, found what the
+design had missed. All of it is fixed in the same commit except the last item:
+
+- **A file from a project could run in the operator's session.** Blobs
+  rendered inline for any `image/*`, and SVG is an image that carries script: a
+  token with no models at all could upload one, attach it to a run that fails,
+  and wait for the operator to open it from «Картинки». The rule predates
+  projects; projects made the uploader somebody else. Now only raster pictures
+  and audio render, and every blob is served with a sandboxing
+  `Content-Security-Policy`. Checked in a browser: the SVG downloads.
+- **A parameter could name the model.** `claude-cli` passes `params.model` to
+  the CLI, so the one granted row meant any model. Adapters now declare such
+  parameters (`MODEL_PARAMS`) and the router refuses them for a project.
+- **The installation showed through**: the name of a missing environment
+  variable in an error's hint, the dry run's warnings, the task flags of
+  `/capabilities`. All three are the operator's and are withheld from a
+  project.
+- **Of two granted providers of one id the first by name was taken**, retired
+  or not. A live row now wins.
+- **The console project's site and name could be edited and did nothing.**
+  They are refused; the console's runs go out as the router itself.
+- **Open: blobs have no owner.** Any caller holding a ref can read the file or
+  attach it to its own run. Refs are random and nothing lists another
+  project's, so this needs a leaked ref; closing it means recording who stored
+  each blob, which is not done.
+- **Left as is, on purpose:** `model_not_allowed` reaches the operator's
+  notifications like any other failure (throttled by the usual cooldown). Right
+  after the cut-over it is how an incomplete grant gets noticed;
+  `NOTIFY_MUTE_CODES` silences it when it stops being news.
 
 ## Consequences
 

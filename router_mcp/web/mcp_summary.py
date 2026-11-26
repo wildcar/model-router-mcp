@@ -55,7 +55,8 @@ async def summary(core, *, hours: int = 24) -> dict[str, Any]:
     return {
         "endpoint": "/mcp",
         "stateless": True,
-        "auth_required": bool(core.settings.auth_token),
+        # Always: /mcp takes a project token and nothing else (ADR-0011).
+        "auth_required": True,
         "tools": tools,
         "retired_tools_called": unknown,
         "clients": clients,

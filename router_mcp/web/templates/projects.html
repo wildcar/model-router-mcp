@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Проекты — Model Router{% endblock %}
+{% block content %}
+{# Who may call the router and with what (ADR-0011). Two panels: the list on
+   the left, one project's card on the right. The card is built by projects.js:
+   its record, its tokens, the models granted to it and the old log rows that
+   can still be attached to it. #}
+<div class="models-layout">
+  <section class="card">
+    <div class="row">
+      <span id="count" class="hint"></span>
+      <span class="spacer"></span>
+      <button id="reload" type="button">Обновить</button>
+    </div>
+    <table id="projects"><thead><tr>
+      <th scope="col">Проект</th><th scope="col">Название</th>
+      <th scope="col">Состояние</th>
+      <th scope="col" class="num">Моделей</th><th scope="col" class="num">Токенов</th>
+      <th scope="col">Последний вызов</th>
+    </tr></thead><tbody></tbody></table>
+    <p class="hint">Проект вызывает роутер по своему токену и только те модели,
+      которые ему выданы. Щёлкните строку, чтобы открыть карточку.</p>
+
+    <fieldset class="block">
+      <legend>Новый проект</legend>
+      <div class="row">
+        <label>Идентификатор
+          <input id="new-id" placeholder="posinus" autocomplete="off">
+        </label>
+        <label class="grow">Название
+          <input id="new-name" placeholder="Posinus, сбор новостей" autocomplete="off">
+        </label>
+        <label>Почта для связи
+          <input id="new-email" type="email" placeholder="owner@example.org" autocomplete="off">
+        </label>
+        <button id="create" type="button" class="primary">Создать</button>
+      </div>
+      <div class="under">Идентификатор пишется латиницей в нижнем регистре, с цифрами
+        и дефисом. Он попадает в журнал и в адреса, поменять его потом нельзя.</div>
+    </fieldset>
+
+    {# Rows written before projects existed carry only what the caller said
+       about itself. Listed here so the operator sees there is something left to
+       attach; attaching happens on a project's card. #}
+    <div id="unassigned-block" hidden>
+      <h2>Записи журнала без проекта</h2>
+      <table id="unassigned"><thead><tr>
+        <th scope="col">Как назвалось</th><th scope="col">Значение</th>
+        <th scope="col" class="num">Записей</th><th scope="col">Последняя</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="hint">Так приложения называли себя до появления проектов. Откройте
+        карточку проекта и привяжите к нему его старые записи: по ним видно, какие
+        модели он вызывал.</p>
+    </div>
+  </section>
+
+  {# Not sticky like the model card: with tokens, models and old rows it is
+     taller than the window, and a pinned panel that tall cannot be scrolled. #}
+  <aside class="card" id="card" hidden></aside>
+</div>
+{% endblock %}

@@ -1,0 +1,413 @@
+"""Projects, their tokens and the models granted to them (ADR-0011).
+
+A mixin of `Database` rather than a store of its own: the tables live in the
+same file behind the same connection and the same write lock, and the router
+reads a grant on every request through the handle it already holds.
+
+Nothing here knows what a token looks like or what an error is called — the
+rules are in `router_mcp/projects/service.py`; this is rows in, rows out.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+PROJECT_STATUSES = ("active", "suspended", "closed")
+
+# Where an old log row may name the application that wrote it. Before projects
+# existed the only identity was what the caller said about itself: the
+# `app_url` / `app_name` it sent, or the `X-Router-Client` header.
+LOG_SOURCE_FIELDS = {"app": "app", "client_id": "client_id"}
+
+PROJECTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    contact_email TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    -- The grant is the whole registry. The console project only.
+    all_models BOOLEAN NOT NULL DEFAULT 0,
+    -- A trial ends on a date; NULL means never.
+    expires_at DATETIME,
+    -- What a provider is told when it asks who the application is.
+    app_url TEXT,
+    app_name TEXT,
+    created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    -- sha256 of the token. The token itself is shown once and never stored.
+    token_hash TEXT NOT NULL UNIQUE,
+    -- The first characters, so an operator can tell two tokens apart.
+    prefix TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL,
+    last_used_at DATETIME,
+    revoked_at DATETIME,
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+-- A grant is a pair, never a provider or a tier. Deliberately no foreign key
+-- to registry_models: a row a sync retired and later restored must come back
+-- granted, and a pair with no row simply matches nothing.
+CREATE TABLE IF NOT EXISTS project_models (
+    project_id TEXT NOT NULL,
+    service_provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    granted_at DATETIME NOT NULL,
+    granted_by TEXT,
+    PRIMARY KEY (project_id, service_provider_id, model_id),
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_tokens_project ON project_tokens(project_id);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass(slots=True)
+class ProjectRecord:
+    id: str
+    name: str
+    status: str
+    created_at: str
+    contact_email: str | None = None
+    all_models: bool = False
+    expires_at: str | None = None
+    app_url: str | None = None
+    app_name: str | None = None
+
+    def problem(self, now: datetime | None = None) -> str | None:
+        """Why this project may not call right now, or None when it may."""
+        if self.status != "active":
+            return f"Project {self.id!r} is {self.status}"
+        if self.expires_at:
+            now = now or datetime.now(timezone.utc)
+            # A bare date means "through the end of that day": compared as
+            # text, `2026-12-01` sorts before any moment of that day.
+            deadline = self.expires_at if "T" in self.expires_at else f"{self.expires_at}T23:59:59"
+            if deadline < now.strftime("%Y-%m-%dT%H:%M:%S"):
+                return f"Project {self.id!r} expired on {self.expires_at}"
+        return None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "status": self.status,
+            "contact_email": self.contact_email,
+            "all_models": self.all_models,
+            "expires_at": self.expires_at,
+            "app_url": self.app_url,
+            "app_name": self.app_name,
+            "created_at": self.created_at,
+            # Stated, not left for the screen to derive: «активен» next to a
+            # date that has passed is the wrong word.
+            "problem": self.problem(),
+        }
+
+
+def _project(row) -> ProjectRecord:
+    return ProjectRecord(
+        id=row["id"],
+        name=row["name"],
+        status=row["status"],
+        created_at=row["created_at"],
+        contact_email=row["contact_email"],
+        all_models=bool(row["all_models"]),
+        expires_at=row["expires_at"],
+        app_url=row["app_url"],
+        app_name=row["app_name"],
+    )
+
+
+_TOKEN_COLUMNS = "id, project_id, prefix, label, created_at, last_used_at, revoked_at"
+
+_PATCHABLE_PROJECT_COLUMNS = frozenset(
+    {"name", "contact_email", "status", "expires_at", "app_url", "app_name"}
+)
+
+
+class ProjectTables:
+    """Mixed into `Database`; relies on its connection, lock and fetch helpers."""
+
+    # --- projects ---------------------------------------------------------
+    async def ensure_project(
+        self, project_id: str, name: str, *, all_models: bool = False
+    ) -> None:
+        """Create a built-in project once; leave an existing row alone."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            await conn.execute(
+                "INSERT OR IGNORE INTO projects (id, name, status, all_models, created_at) "
+                "VALUES (?, ?, 'active', ?, ?)",
+                (project_id, name, 1 if all_models else 0, _now()),
+            )
+            await conn.commit()
+
+    async def create_project(
+        self,
+        project_id: str,
+        name: str,
+        *,
+        contact_email: str | None = None,
+        expires_at: str | None = None,
+        app_url: str | None = None,
+        app_name: str | None = None,
+    ) -> ProjectRecord | None:
+        """Insert a project. None when the id is taken."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                "INSERT OR IGNORE INTO projects "
+                "(id, name, contact_email, status, all_models, expires_at, app_url, "
+                " app_name, created_at) VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?)",
+                (project_id, name, contact_email, expires_at, app_url, app_name, _now()),
+            )
+            await conn.commit()
+            if cur.rowcount == 0:
+                return None
+        return await self.get_project(project_id)
+
+    async def get_project(self, project_id: str) -> ProjectRecord | None:
+        row = await self._fetchone("SELECT * FROM projects WHERE id = ?", (project_id,))
+        return _project(row) if row is not None else None
+
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """Every project with the three numbers the list shows beside it."""
+        rows = await self._fetchall(
+            """
+            SELECT p.*,
+                   (SELECT COUNT(*) FROM project_models m WHERE m.project_id = p.id)
+                       AS models,
+                   (SELECT COUNT(*) FROM project_tokens t
+                     WHERE t.project_id = p.id AND t.revoked_at IS NULL) AS tokens,
+                   (SELECT MAX(t.last_used_at) FROM project_tokens t
+                     WHERE t.project_id = p.id) AS last_used_at
+            FROM projects p
+            ORDER BY p.all_models DESC, p.id
+            """
+        )
+        return [
+            _project(r).as_dict()
+            | {"models": r["models"], "tokens": r["tokens"], "last_used_at": r["last_used_at"]}
+            for r in rows
+        ]
+
+    async def update_project(
+        self, project_id: str, fields: dict[str, Any]
+    ) -> ProjectRecord | None:
+        unknown = set(fields) - _PATCHABLE_PROJECT_COLUMNS
+        if unknown:
+            raise ValueError(f"Not patchable: {sorted(unknown)}")
+        if fields:
+            assignments = ", ".join(f"{name} = ?" for name in fields)
+            conn = await self._get_conn()
+            async with self._write_lock:
+                await conn.execute(
+                    f"UPDATE projects SET {assignments} WHERE id = ?",
+                    (*fields.values(), project_id),
+                )
+                await conn.commit()
+        return await self.get_project(project_id)
+
+    # --- tokens -----------------------------------------------------------
+    async def create_project_token(
+        self, project_id: str, token_hash: str, prefix: str, label: str
+    ) -> dict[str, Any]:
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                "INSERT INTO project_tokens (project_id, token_hash, prefix, label, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (project_id, token_hash, prefix, label, _now()),
+            )
+            await conn.commit()
+            token_id = int(cur.lastrowid)
+        row = await self._fetchone(
+            f"SELECT {_TOKEN_COLUMNS} FROM project_tokens WHERE id = ?", (token_id,)
+        )
+        return dict(row)
+
+    async def list_project_tokens(self, project_id: str) -> list[dict[str, Any]]:
+        """Tokens without their hashes: live ones first, newest first."""
+        rows = await self._fetchall(
+            f"SELECT {_TOKEN_COLUMNS} FROM project_tokens WHERE project_id = ? "
+            "ORDER BY revoked_at IS NOT NULL, id DESC",
+            (project_id,),
+        )
+        return [dict(r) for r in rows]
+
+    async def revoke_project_token(self, project_id: str, token_id: int) -> bool:
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                "UPDATE project_tokens SET revoked_at = ? "
+                "WHERE id = ? AND project_id = ? AND revoked_at IS NULL",
+                (_now(), token_id, project_id),
+            )
+            await conn.commit()
+            return bool(cur.rowcount)
+
+    async def find_project_by_token_hash(
+        self, token_hash: str
+    ) -> tuple[ProjectRecord, int] | None:
+        """The project a live token belongs to, and the token's row id."""
+        row = await self._fetchone(
+            "SELECT p.*, t.id AS token_id FROM project_tokens t "
+            "JOIN projects p ON p.id = t.project_id "
+            "WHERE t.token_hash = ? AND t.revoked_at IS NULL",
+            (token_hash,),
+        )
+        if row is None:
+            return None
+        return _project(row), int(row["token_id"])
+
+    async def touch_project_token(self, token_id: int) -> None:
+        conn = await self._get_conn()
+        async with self._write_lock:
+            await conn.execute(
+                "UPDATE project_tokens SET last_used_at = ? WHERE id = ?",
+                (_now(), token_id),
+            )
+            await conn.commit()
+
+    # --- the grant --------------------------------------------------------
+    async def get_granted_pairs(self, project_id: str) -> set[tuple[str, str]]:
+        """What the router reads on every restricted request."""
+        rows = await self._fetchall(
+            "SELECT service_provider_id, model_id FROM project_models WHERE project_id = ?",
+            (project_id,),
+        )
+        return {(r["service_provider_id"], r["model_id"]) for r in rows}
+
+    async def list_project_models(self, project_id: str) -> list[dict[str, Any]]:
+        """The grant joined with the registry, so a pair whose row is gone or
+        retired says so instead of looking like a working model."""
+        rows = await self._fetchall(
+            """
+            SELECT g.service_provider_id, g.model_id, g.granted_at, g.granted_by,
+                   r.display_name, r.tasks, r.is_active, r.deprecated_at
+            FROM project_models g
+            LEFT JOIN registry_models r
+              ON r.service_provider_id = g.service_provider_id AND r.model_id = g.model_id
+            WHERE g.project_id = ?
+            ORDER BY g.service_provider_id, g.model_id
+            """,
+            (project_id,),
+        )
+        return [
+            {
+                "service_provider_id": r["service_provider_id"],
+                "model_id": r["model_id"],
+                "granted_at": r["granted_at"],
+                "granted_by": r["granted_by"],
+                "display_name": r["display_name"],
+                "tasks": [t for t in (r["tasks"] or "").split(",") if t],
+                # None: the registry has no such row at all.
+                "is_active": None if r["is_active"] is None else bool(r["is_active"]),
+                "deprecated_at": r["deprecated_at"],
+            }
+            for r in rows
+        ]
+
+    async def set_project_models(
+        self,
+        project_id: str,
+        pairs: list[tuple[str, str]],
+        *,
+        granted_by: str | None = None,
+    ) -> None:
+        """Replace the grant with exactly `pairs`, in one transaction.
+
+        A pair that stays keeps its `granted_at`: the date says when the
+        project got the model, not when the list was last saved.
+        """
+        wanted = list(dict.fromkeys(pairs))
+        conn = await self._get_conn()
+        async with self._write_lock:
+            async with conn.execute(
+                "SELECT service_provider_id, model_id FROM project_models "
+                "WHERE project_id = ?",
+                (project_id,),
+            ) as cur:
+                current = {(r["service_provider_id"], r["model_id"]) for r in await cur.fetchall()}
+            for provider, model_id in current - set(wanted):
+                await conn.execute(
+                    "DELETE FROM project_models WHERE project_id = ? "
+                    "AND service_provider_id = ? AND model_id = ?",
+                    (project_id, provider, model_id),
+                )
+            now = _now()
+            for provider, model_id in wanted:
+                if (provider, model_id) not in current:
+                    await conn.execute(
+                        "INSERT INTO project_models "
+                        "(project_id, service_provider_id, model_id, granted_at, granted_by) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (project_id, provider, model_id, now, granted_by),
+                    )
+            await conn.commit()
+
+    # --- the log, as the record of who called what -------------------------
+    async def unassigned_log_sources(self) -> list[dict[str, Any]]:
+        """Identities found on log rows that belong to no project yet.
+
+        This is how the applications that called before projects existed are
+        attached to the projects they became: the operator sees «agentish, 4 210
+        записей» and says which project that was.
+        """
+        out: list[dict[str, Any]] = []
+        for field, column in LOG_SOURCE_FIELDS.items():
+            rows = await self._fetchall(
+                f"SELECT {column} AS value, COUNT(*) AS rows, MAX(created_at) AS last_at "
+                f"FROM request_logs WHERE project_id IS NULL AND {column} IS NOT NULL "
+                f"GROUP BY {column} ORDER BY rows DESC",
+            )
+            out.extend(
+                {"field": field, "value": r["value"], "rows": r["rows"], "last_at": r["last_at"]}
+                for r in rows
+            )
+        return out
+
+    async def assign_logs_to_project(self, project_id: str, field: str, value: str) -> int:
+        """Attach every unowned row with this identity to a project."""
+        column = LOG_SOURCE_FIELDS.get(field)
+        if column is None:
+            raise ValueError(f"Unknown log source field {field!r}")
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                f"UPDATE request_logs SET project_id = ? "
+                f"WHERE project_id IS NULL AND {column} = ?",
+                (project_id, value),
+            )
+            await conn.commit()
+            return cur.rowcount or 0
+
+    async def project_log_pairs(self, project_id: str) -> list[dict[str, Any]]:
+        """The pairs this project's rows actually ran on, busiest first.
+
+        Only rows that reached a model: a failed plan has no pair to offer.
+        """
+        rows = await self._fetchall(
+            """
+            SELECT service_provider_id, model_id, COUNT(*) AS requests,
+                   SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok,
+                   MAX(created_at) AS last_at
+            FROM request_logs
+            WHERE project_id = ? AND service_provider_id IS NOT NULL
+              AND model_id IS NOT NULL
+            GROUP BY service_provider_id, model_id
+            ORDER BY requests DESC
+            """,
+            (project_id,),
+        )
+        return [dict(r) for r in rows]

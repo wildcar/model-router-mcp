@@ -25,7 +25,11 @@ Update whenever a new tool, credential, or host-specific quirk is learned.
   chmod 600, owned by `modelrouter`). Referenced by systemd `EnvironmentFile=`.
   Never commit `.env` (gitignored).
 - `OPENROUTER_API_KEY` — required for the live catalog and chat.
-- `AUTH_TOKEN` — Bearer token required on `/mcp` when set (generate: `openssl rand -hex 32`).
+- Callers of `/mcp` and `/api/v1` authenticate with project tokens (`mrp_…`),
+  issued in the console under «Проекты» and stored in `data/router.db` as
+  hashes. There is no shared token: `AUTH_TOKEN` and `WEB_AUTH_TRUST_LOOPBACK`
+  in `.env` are ignored (and may stay there, an unknown key would stop the
+  service).
 - Web console users: htpasswd file `/etc/nginx/model-router.htpasswd`, read by the
   app (`WEB_AUTH_HTPASSWD`) for the `/login` page. nginx does no Basic auth.
 - Prod git access: a read-only GitHub **deploy key** for user `modelrouter`

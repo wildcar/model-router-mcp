@@ -62,6 +62,45 @@ class NotFound(RouterError):
     http_status = 404
 
 
+class Unauthenticated(RouterError):
+    """No project token, an unknown one or a revoked one (ADR-0011).
+
+    A configuration fault on the caller's side, not an outage: retrying the
+    same call with the same header cannot succeed.
+    """
+
+    code = "unauthenticated"
+    http_status = 401
+
+
+class ProjectSuspended(RouterError):
+    """The token is valid but its project is suspended, closed or expired."""
+
+    code = "project_suspended"
+    http_status = 403
+
+
+class OperatorOnly(RouterError):
+    """A project token on an endpoint that administers the installation."""
+
+    code = "operator_only"
+    http_status = 403
+
+
+class ModelNotAllowed(RouterError):
+    """The pinned pair is outside the project's grant.
+
+    Raised for a model the registry has never heard of as well: to a project
+    the registry *is* its grant, and telling the two apart would let a token
+    enumerate rows it was not given. Never a fallback trigger — substituting
+    would answer with a model the project did not ask for, for a mistake only
+    the operator can fix.
+    """
+
+    code = "model_not_allowed"
+    http_status = 403
+
+
 class ImageTooLarge(BadRequest):
     """An input image above the pixel cap a local model will decode.
 

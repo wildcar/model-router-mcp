@@ -32,6 +32,7 @@ from router_mcp.config import Settings
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.notify.service import Notifier, build_notifier
+from router_mcp.projects import ProjectService
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
 from router_mcp.routing.router import ModelRouter
@@ -66,6 +67,9 @@ class AppCore:
     registry: RegistryService
     router: ModelRouter
     adapters: dict[str, ProviderAdapter]
+    # Who may call and what they were granted (ADR-0011). The gate asks it
+    # whose token arrived; «Проекты» administers through it.
+    projects: ProjectService | None = None
     # Runs this process has in flight. Assigned right after construction,
     # because the registry needs the assembled core to dispatch through.
     runs: "RunRegistry | None" = None
@@ -496,6 +500,17 @@ async def build_core(settings: Settings) -> AppCore:
         notifier=notifier,
     )
 
+    if settings.retired_auth_token:
+        logger.warning(
+            "AUTH_TOKEN is set and ignored: /mcp and /api/v1 take project tokens "
+            "(console, «Проекты»). Remove it from .env."
+        )
+    if settings.retired_trust_loopback is not None:
+        logger.warning(
+            "WEB_AUTH_TRUST_LOOPBACK is set and ignored: a call on loopback needs "
+            "a project token like any other. Remove it from .env."
+        )
+
     core = AppCore(
         settings=settings,
         db=db,
@@ -503,6 +518,7 @@ async def build_core(settings: Settings) -> AppCore:
         registry=registry,
         router=router,
         adapters=adapters,
+        projects=ProjectService(db),
         notifier=notifier,
     )
     core.runs = RunRegistry(

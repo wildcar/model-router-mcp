@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-11-26 · волна A из ADR-0011: проекты, токены, выдача моделей (на прод не выкачено)
+- What: таблицы `projects`, `project_tokens`, `project_models`, `request_logs.project_id`; один `GateMiddleware` (на `/mcp` только токен проекта, пропуск с loopback и общий `AUTH_TOKEN` сняты); выдача проверяется в `ModelRouter` на всех путях, списки и расход для токена сужены; ручки `/projects*`, инструмент `get_project`, раздел «Проекты» и фильтр «Проект» в журнале.
+- Why: пользователь прочёл ADR-0011 и сказал начинать волну A; без неё нельзя ни выдавать модели, ни считать лимиты, ни ставить вторую установку.
+- Files: router_mcp/app.py, router_mcp/domain/caller.py, router_mcp/routing/router.py, router_mcp/storage/projects.py, router_mcp/projects/service.py, router_mcp/web/access.py, router_mcp/web/api.py, router_mcp/web/static/js/pages/projects.js, tests/test_projects.py, AGENTS/SPEC.md
+- Next: выкатка по слову пользователя (с неё три клиента получают 401 до выдачи токенов); затем волна B.
+
 ## 2026-11-26 · множитель BotHub снят с выписки: он свой у каждой модели
 - What: три пробных запроса сверены с выпиской кабинета: списание в caps пропорционально `usage.cost`, gpt-4.1-mini 280 612,5 caps за доллар, deepseek-chat ровно в 2,5 раза больше, cap около 0,000215 руб.; в ADR `cost_factor` перенесён на строку реестра (рубли за единицу `usage.cost`), валюта поставщика BotHub рубль.
 - Why: один множитель на поставщика ошибался бы в 2,5 раза, лимит в рублях на нём держать нельзя.

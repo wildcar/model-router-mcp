@@ -260,6 +260,13 @@ class ProviderAdapter(abc.ABC):
     # to editing one, and both are billed the same way.
     SUPPORTED_PARAMS: dict[Task, tuple[str, ...]] | None = None
 
+    # Parameters through which a caller names the model that will actually
+    # run, past the registry row it addressed (`claude --model …`). A project's
+    # grant is a list of rows, so for a project these cannot be honoured: the
+    # router refuses the request (ADR-0011). Empty for every adapter that takes
+    # its model from the row, which is all but the CLI.
+    MODEL_PARAMS: tuple[str, ...] = ()
+
     # The largest file this provider accepts inline; anything above it has to be
     # handed over as a URL it can fetch, which needs `PUBLIC_BLOB_BASE_URL` and a
     # signing key. `None` means the provider does not take files by link at all,

@@ -17,6 +17,7 @@ const BUCKET_HEADS = {
   model: 'Модель',
   provider: 'Поставщик',
   channel: 'Канал',
+  project: 'Проект',
   app: 'Приложение',
   day: 'День',
 };

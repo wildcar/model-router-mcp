@@ -427,3 +427,51 @@ def build(
         "server": _server_settings(settings),
         "labels": labels.as_dict(),
     }
+
+
+def narrowed(payload: dict[str, Any], providers: set[str]) -> dict[str, Any]:
+    """The payload as a project sees it: the providers it holds a model of.
+
+    Environment variable names, price pages and the server's own settings are
+    left out. They describe how the installation is set up, which is the
+    operator's business; a project needs the parameter matrix for the models
+    it can call and nothing else.
+    """
+    def _keep(per_provider: dict[str, Any]) -> dict[str, Any]:
+        return {p: spec for p, spec in per_provider.items() if p in providers}
+
+    rows = [row for row in payload["providers"] if row["id"] in providers]
+    by_task = {
+        task: kept
+        for task, per_provider in payload["params_by_task"].items()
+        if (kept := _keep(per_provider))
+    }
+    # From what each kept provider declares it can do, not from the parameter
+    # matrix: an adapter with no declared parameters is absent from the matrix
+    # and can still run the task.
+    can = {task for row in rows for task in row["tasks"]}
+    ready = {task for row in rows if row["configured"] for task in row["tasks"]}
+    return {
+        **payload,
+        "providers": [
+            {k: v for k, v in row.items() if k not in ("env_var", "pricing_url", "warnings")}
+            for row in rows
+        ],
+        # `available` and `configured` as this project's providers make them:
+        # the installation-wide flags would say which engines the host has.
+        "tasks": {
+            task: {
+                **spec,
+                "available": task in can,
+                "configured": task in ready,
+            }
+            for task, spec in payload["tasks"].items()
+        },
+        "params_by_task": by_task,
+        "params": {
+            group: kept
+            for group, per_provider in payload["params"].items()
+            if (kept := _keep(per_provider))
+        },
+        "server": [],
+    }

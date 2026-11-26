@@ -30,6 +30,7 @@ class ClaudeCliAdapter(ProviderAdapter):
     env_var = "CLAUDE_COMMAND"
     supported_tasks = {Task.CLI}
     SUPPORTED_PARAMS = {Task.CLI: ("cwd", "timeout_sec", "model", "web_search")}
+    MODEL_PARAMS = ("model",)
 
     def __init__(
         self,

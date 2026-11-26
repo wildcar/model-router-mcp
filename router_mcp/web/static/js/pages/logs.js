@@ -191,9 +191,13 @@ function logRow(r) {
     { text: r.id, className: 'num' },
     { text: localTime(r.created_at), title: r.created_at },
     r.external_user_id,
-    // Which application asked. Empty means the caller did not say and the
-    // request went out under the router's own identity.
-    { text: r.app || '—', className: r.app ? 'trunc' : 'muted', title: r.app || '' },
+    // Whose request it was. A row from before projects has none; it shows
+    // what the application called itself then, muted, until somebody attaches
+    // it on «Проекты».
+    r.project_id
+      ? { text: r.project_id, className: 'trunc', title: r.app || r.project_id }
+      : { text: r.app || '—', className: 'muted trunc',
+          title: r.app ? `проекта нет; приложение назвалось так: ${r.app}` : 'проекта нет' },
     r.service_provider_id || '—',
     { node: modelCell(r) },
     // The task, because the group is ambiguous between two of them: a row that

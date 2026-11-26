@@ -131,16 +131,22 @@ def test_tool_and_client_stats_come_from_the_log(client, app_db_path):
 async def test_list_models_leaves_out_disabled_providers(client):
     """A disabled provider's rows stay active in the registry but must not be
     offered to MCP clients: routing would refuse every one of them."""
+    from router_mcp.domain.caller import CONSOLE, reset_caller, set_caller
     from router_mcp.mcp_server.tools import list_models
 
     core = get_core()
-    before = await list_models()
-    providers = {m["service_provider"] for m in before}
-    victim = sorted(providers)[0]
-    await core.db.set_provider_enabled(victim, False)
+    # A tool refuses to run as nobody; the gate would have put a caller here.
+    marker = set_caller(CONSOLE)
     try:
-        after = await list_models()
+        before = await list_models()
+        providers = {m["service_provider"] for m in before}
+        victim = sorted(providers)[0]
+        await core.db.set_provider_enabled(victim, False)
+        try:
+            after = await list_models()
+        finally:
+            await core.db.set_provider_enabled(victim, True)
     finally:
-        await core.db.set_provider_enabled(victim, True)
+        reset_caller(marker)
     assert after and all(m["service_provider"] != victim for m in after)
     assert len(after) < len(before)

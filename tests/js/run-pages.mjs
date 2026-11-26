@@ -19,6 +19,32 @@ const web = join(here, '..', '..', 'router_mcp', 'web');
 const fixture = (name) =>
   JSON.parse(readFileSync(join(here, 'fixtures', `${name}.json`), 'utf8'));
 
+const projectCard = {
+  project: { id: 'posinus', name: 'Posinus', status: 'active', all_models: false,
+    problem: null, contact_email: 'owner@example.org', expires_at: null,
+    app_url: 'https://example.org', app_name: null,
+    created_at: '2026-11-26T10:00:00+00:00' },
+  tokens: [
+    { id: 1, project_id: 'posinus', prefix: 'mrp_Ab12Cd', label: 'первый',
+      created_at: '2026-11-26T10:05:00+00:00', last_used_at: '2026-11-26T12:00:00+00:00',
+      revoked_at: null },
+  ],
+  models: [
+    { service_provider_id: 'deepseek', model_id: 'deepseek-chat', display_name: 'DeepSeek Chat',
+      tasks: ['text-to-text'], is_active: true, deprecated_at: null,
+      granted_at: '2026-11-26T10:06:00+00:00', granted_by: 'admin' },
+    { service_provider_id: 'openrouter', model_id: 'gone/model', display_name: null,
+      tasks: [], is_active: null, deprecated_at: null,
+      granted_at: '2026-11-26T10:06:00+00:00', granted_by: 'admin' },
+  ],
+  log_models: [
+    { service_provider_id: 'deepseek', model_id: 'deepseek-chat', requests: 900, ok: 890,
+      last_at: '2026-11-26T12:00:00+00:00' },
+    { service_provider_id: 'openrouter', model_id: 'google/gemini-flash', requests: 40,
+      ok: 40, last_at: '2026-11-20T12:00:00+00:00' },
+  ],
+};
+
 const ROUTES = {
   '/api/v1/capabilities': fixture('capabilities'),
   '/api/v1/registry/tree': fixture('tree'),
@@ -85,6 +111,27 @@ const ROUTES = {
   'POST /api/v1/registry/catalog/codex-oauth/prune': {
     provider_id: 'codex-oauth', dry_run: true, retired: ['gpt-5.4-mini'],
     deleted: ['gpt-5.2-relic'], kept_confirmed: 2, kept_curated: 1, kept_in_log: 0 },
+  // «Проекты»: the list, one card, and the three writes the card makes.
+  '/api/v1/projects': { total: 2, next_cursor: null, facets: {}, items: [
+    { id: 'console', name: 'Консоль', status: 'active', all_models: true, models: 0,
+      tokens: 0, last_used_at: null, problem: null, contact_email: null,
+      expires_at: null, app_url: null, app_name: null, created_at: '2026-11-26T10:00:00+00:00' },
+    { id: 'posinus', name: 'Posinus', status: 'active', all_models: false, models: 1,
+      tokens: 1, last_used_at: '2026-11-26T12:00:00+00:00', problem: null,
+      contact_email: 'owner@example.org', expires_at: null,
+      app_url: 'https://example.org', app_name: null,
+      created_at: '2026-11-26T10:00:00+00:00' },
+  ] },
+  '/api/v1/projects/unassigned-logs': { total: 1, next_cursor: null, facets: {}, items: [
+    { field: 'client_id', value: 'agentish', rows: 4210, last_at: '2026-11-25T09:00:00+00:00' },
+  ] },
+  '/api/v1/projects/posinus': projectCard,
+  'PATCH /api/v1/projects/posinus': projectCard,
+  'PUT /api/v1/projects/posinus/models': projectCard,
+  'POST /api/v1/projects/posinus/assign-logs': { assigned: 4210, ...projectCard },
+  'POST /api/v1/projects/posinus/tokens': { id: 2, project_id: 'posinus',
+    prefix: 'mrp_Zx81Qa', label: 'боевой сервер', created_at: '2026-11-26T13:00:00+00:00',
+    last_used_at: null, revoked_at: null, token: 'mrp_Zx81Qa-the-only-time-it-is-shown' },
   'POST /api/v1/registry/refresh': { providers: [
     { provider_id: 'openrouter', seen: 345, added: 2, updated: 14, deprecated: 1, skipped: null },
     { provider_id: 'deepseek', seen: 0, added: 0, updated: 0, deprecated: 0, skipped: 'not configured' },
@@ -400,6 +447,64 @@ await runPage('connections', 'connections', async (doc, _calls, settleNow) => {
   doc.getElementById('mcp-probe').dispatch('click');
   await settleNow();
   check('MCP: самопроба отвечает', text(doc, 'mcp-probe-result').includes('ok'));
+});
+
+await runPage('projects', 'projects', async (doc, calls, settleNow) => {
+  check('проекты: список заполнен', rowsOf(doc, 'projects') === 2);
+  const list = doc.querySelector('#projects tbody');
+  check('проекты: у консоли модели не считаются штуками', list.textContent.includes('все'));
+  check('проекты: записи без проекта показаны',
+    doc.getElementById('unassigned-block').hidden === false
+    && doc.querySelector('#unassigned tbody').textContent.includes('agentish'));
+  check('проекты: карточка закрыта, пока проект не выбран',
+    doc.getElementById('card').hidden === true);
+
+  list.children[1].dispatch('click');
+  await settleNow();
+  const card = doc.getElementById('card');
+  check('проекты: карточка открывается по строке', card.hidden === false);
+  check('проекты: токен показан началом, целиком его нет',
+    card.textContent.includes('mrp_Ab12Cd') && !card.textContent.includes('the-only-time'));
+  check('проекты: пара без строки реестра названа', card.textContent.includes('нет в реестре'));
+  check('проекты: невыданная модель из журнала предложена',
+    card.textContent.includes('google/gemini-flash'));
+  check('проекты: старые записи предложено привязать', card.textContent.includes('Привязать'));
+
+  // Issuing a token is the one moment it exists in clear.
+  card.querySelectorAll('button').find((b) => b.textContent === 'Выпустить токен')
+    .dispatch('click');
+  await settleNow();
+  check('проекты: новый токен показан целиком и один раз',
+    text(doc, 'issued-token') === 'mrp_Zx81Qa-the-only-time-it-is-shown');
+  check('проекты: сказано, что токен больше не покажут',
+    doc.getElementById('card').textContent.includes('показан один раз'));
+
+  // The grant is saved as explicit pairs, the whole list at once.
+  doc.getElementById('grant-from-log').dispatch('click');
+  await settleNow();
+  const put = calls.find((c) => c.method === 'PUT');
+  const sent = put ? JSON.parse(put.body).models : [];
+  check('проекты: выдача уходит парами поставщик и модель',
+    sent.some((m) => m.service_provider_id === 'openrouter'
+      && m.model_id === 'google/gemini-flash')
+    && sent.some((m) => m.model_id === 'deepseek-chat'),
+    JSON.stringify(sent));
+  // Still on screen after another action on the same card: an operator who
+  // adds a model before copying the token must not find it gone.
+  check('проекты: токен остаётся, пока карточка открыта',
+    text(doc, 'issued-token') === 'mrp_Zx81Qa-the-only-time-it-is-shown');
+  list.children[1].dispatch('click');
+  await settleNow();
+  // Read off the card itself: the stub's id index keeps a removed node.
+  check('проекты: после повторного открытия карточки токена нет',
+    !doc.getElementById('card').textContent.includes('the-only-time'));
+
+  const box = doc.getElementById('grant-search');
+  box.value = 'deepseek';
+  box.dispatch('input');
+  await settleNow();
+  check('проекты: поиск по реестру отвечает',
+    doc.getElementById('grant-results').textContent.length > 0);
 });
 
 await runPage('run', 'run', async (doc, calls, settleNow) => {

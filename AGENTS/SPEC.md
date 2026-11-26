@@ -86,13 +86,13 @@ on it; adapters never touch storage/mcp directly.
 33. ✅ A stored file can be handed to a provider by a signed, expiring link on a separate host; without a signing key nothing is served on that path.
 34. ✅ A provider's model list can be asked for on demand and stored selectively: the registry keeps the models that answered a request (`confirmed_at`), what a human curated, and nothing else. A market-sized catalog is browsed, not mirrored. [ADR-0008]
 35. ✅ A price may depend on the time of day: a row carries its base rate plus the UTC windows in which every rate is multiplied (`price_schedule`), and cost, the dry run and the fallback ladder all read the rate in force at that moment. DeepSeek's peak hours are the first case.
-36. ✅ Application identity per request (`app_url` / `app_name`): the site the app runs on wins, a plain name is the fallback, and the effective identity is logged, filterable in the journal and forwarded to providers that have such a parameter (OpenRouter's `HTTP-Referer` / `X-Title`). A request with no identity is made as the router itself: `https://mr.wildcar.org` (`SELF_APP_URL`).
+36. ✅ Application identity (`app_url` / `app_name`): the site the app runs on wins, a plain name is the fallback, and the effective identity is logged, filterable in the journal and forwarded to providers that have such a parameter (OpenRouter's `HTTP-Referer` / `X-Title`). A request with no identity is made as the router itself: `https://mr.wildcar.org` (`SELF_APP_URL`). Since 42 the two are fields of the project, not of the request.
 37. ✅ OpenRouter's dedicated images endpoint (`POST /images`): rows marked with the `images_api` capability — models absent from `GET /models` entirely, meta/muse-image first — generate and edit images there (`input_references` for reference photos), and an unmarked row follows the chat endpoint's own «use /api/v1/images» 404 instead of dying on it. The adapter now declares `image-to-image`.
 38. ✅ A provider whose models are computed in this process (`local`): an adapter that calls a Python function instead of an endpoint and is otherwise indistinguishable — the same `runs`, the same error envelope, a `usage` row at exactly zero. Inference runs in a thread pool behind a semaphore (`LOCAL_MAX_CONCURRENCY`), under a deadline (`timeout`, retriable); missing weights are `model_not_loaded`. First model: UVDoc, straightening a photographed page (`local/uvdoc`). [ADR-0009]
 40. ✅ Decision models (`text-to-decisions`): typed questions about a text — `noul` (yes/no), `choice` (one of N), `score` (an ordered scale) — answered with probabilities on OpenRouter's `POST /systemone` (the same call as `/api/alpha/decisions`). First model: TypeSafe Jev (`typesafe/jev-1.13`, alias `~typesafe/jev-latest`), absent from `GET /models` like GPT Image, rows typed in. Billed as `chat`: input tokens at the registry rate, output free. MCP tool `decide`, HTTP `POST /api/v1/decide`, the same shorthand on `/runs`.
 41. ✅ The console signs in on its own page (`/login`, session cookie) instead of nginx's HTTP Basic dialog, which password managers filled unreliably; users stay in the same htpasswd file (`WEB_AUTH_HTPASSWD`). See «Console login».
-42. ⏳ A project is the caller: a record with its own token(s), the model pairs granted to it and a contact address; every client call on `/mcp` and `/api/v1` carries the project's Bearer token, and the shared `AUTH_TOKEN` and the loopback exemption are gone. [ADR-0011, wave A]
-43. ⏳ A project's grant bounds everything: a pinned pair, automatic selection, the fallback ladder and every list a project can read. [wave A]
+42. ✅ A project is the caller: a record with its own token(s), the model pairs granted to it and a contact address; every client call on `/mcp` and `/api/v1` carries the project's Bearer token, and the shared `AUTH_TOKEN` and the loopback exemption are gone. [ADR-0011, wave A]
+43. ✅ A project's grant bounds everything: a pinned pair, automatic selection, the fallback ladder and every list a project can read. [wave A]
 44. ⏳ Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one. [wave B]
 45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
 46. ⏳ Limits in roubles: `cost_rub` on every log row, a monthly `limit_rub` per project, letters when a threshold is crossed. [wave D]
@@ -392,6 +392,13 @@ substitution is explicit in the response (`requested_model_id`, `model_id`,
 
 ## Application identity (36)
 
+**Changed by 42 (ADR-0011).** The identity now belongs to the project: the
+router takes `app_url` / `app_name` from the project record the token resolved
+to and overwrites whatever the request carried. The request-level fields stay
+in every signature and are ignored; who called is `request_logs.project_id`.
+What follows describes the forwarding and the journal, which did not change,
+and how a request made inside the process (no caller) still behaves.
+
 Every dispatching entry point (MCP tools, `/api/chat|image|tts|transcribe|cli`,
 `/api/v1/runs`) accepts `app_url` (the site the application runs on) and
 `app_name` (a plain name for apps with no site). The effective identity is
@@ -421,26 +428,112 @@ both are caller-supplied and untrusted, a grouping key exactly like
   house pattern is one subdomain of wildcar.org per application. Our journal
   is unaffected either way: it stores what the caller sent.
 
-## Projects, tokens, limits (42–49) — planned
+## Projects, tokens, limits (42–49)
 
-Nothing in this section is implemented yet. It is the contract the waves of
-`docs/adr/0011-projects-tokens-limits.md` build, written first because it
-replaces how every client authenticates; the ADR holds the reasoning, the
-table shapes and the open questions. The client-side change is described in
-`docs/project-tokens-for-clients.md`.
+The contract the waves of `docs/adr/0011-projects-tokens-limits.md` build; the
+ADR holds the reasoning and the open questions. The client-side change is
+described in `docs/project-tokens-for-clients.md`. Wave A (42, 43) is
+implemented; the rest of the section is marked planned.
 
-- **Identity.** `Authorization: Bearer <project token>` on `/mcp` and on
-  `/api/v1/*`. A token is `mrp_…`, stored hashed, several live per project.
-  The console session is the operator and books its own runs to the built-in
-  project `console`. A project token is refused on operator endpoints.
-  `app_url` / `app_name` become fields of the project; the request-level
-  fields are accepted and ignored. `external_user_id` is unchanged.
-  This supersedes «Application identity (36)» and the loopback clause of
-  «Console login» when wave A ships.
-- **Grant.** `project_models` lists (service provider, model id) pairs.
-  Resolution, automatic selection and the fallback ladder range over it;
-  `list_models`, `/registry/models`, `/registry/tree`, `/capabilities`,
-  `/plan` and usage reads are narrowed to it for a project token.
+### Who is calling (42)
+
+- **One gate** (`app.GateMiddleware`), three kinds of path:
+  - `/mcp` takes `Authorization: Bearer <project token>` and nothing else: no
+    console session, and no exemption on an installation without a console
+    login. A program is always a project.
+  - `/api/*` and `/blobs/*` take a project token or the console's session. A
+    session is the operator and is booked to the built-in project `console`
+    (`all_models`, no tokens, cannot be suspended). With `WEB_AUTH_HTPASSWD`
+    unset the console has no login and an `/api` call without a token is the
+    operator too: local development only.
+  - a console page takes the session.
+  A call from loopback is nobody special. `AUTH_TOKEN` and
+  `WEB_AUTH_TRUST_LOOPBACK` are still accepted in `.env` (an unknown key stops
+  the service) and read by nothing; startup logs a warning for each.
+- **Token.** `mrp_` + 32 random bytes (url-safe). Stored as sha256 with its
+  first 10 characters for display; shown once, in the answer to
+  `POST /projects/{id}/tokens`. Several may be live per project; revoking one
+  is immediate. An unknown and a revoked token answer the same
+  `unauthenticated`.
+- **Project.** `id` (slug `[a-z0-9][a-z0-9-]{1,39}`, immutable), `name`,
+  `contact_email`, `status` (`active` | `suspended` | `closed`), `expires_at`
+  (a date, inclusive), `app_url`, `app_name`. Anything but an active,
+  unexpired project answers `project_suspended`.
+- **What a token may reach.** Fail closed: every `/api/v1` route is
+  operator-only unless its handler is marked `@project_api`
+  (`web/access.py`); a project token elsewhere answers `operator_only`. Open
+  to a project: `GET /project`, `POST /chat|decide|image|transcribe|tts|cli`,
+  `POST|GET /runs`, `GET|DELETE /runs/{id}`, `POST /blobs`, `GET /blobs/{ref}`
+  (+ `/thumb`), `GET /models`, `GET /registry/models`, `GET /registry/tree`,
+  `GET /capabilities`, `POST /plan`, `GET /usage`, `GET /usage/export`.
+  `tests/test_projects.py` pins this list against the route table.
+- **MCP.** Every tool asks for the caller first and refuses to run without
+  one. `get_project` (and `GET /api/v1/project`) answers the project's record
+  and grant: the first call to make with a new token.
+- **The log.** `request_logs.project_id` is written by the router from the
+  caller, never from the request; `Run.project_id` carries it. `GET /logs`
+  takes `project` (substring), `GET /logs/suggest?field=project` feeds the
+  typeahead, `GET /usage` groups by `project` and, for the operator, filters
+  by it. A row from before projects has `NULL` until the operator attaches it
+  (below); the console's own rows (`channel = 'ui'`) are attached to `console`
+  by the migration.
+
+### The grant (43)
+
+- `project_models` lists (service provider, model id) pairs; there is no grant
+  by provider or by tier. `ModelRouter` reads it once per plan and everything
+  is bounded by it: a pinned id (resolved to the granted pair when two
+  providers serve the same id), the unhinted scan, the configured
+  `DEFAULT_*_MODEL`, the fallback ladder and the dry run.
+- A pinned id outside the grant is `model_not_allowed` whether or not the
+  registry has such a row, and whether or not a fallback policy was sent: a
+  model that was not given is not a dead model to step around. An unpinned
+  request the grant cannot serve (no granted model for the task, or none on
+  the provider named in the hint) is `model_not_allowed` too.
+- Reads are narrowed by the same set: `list_models`, `/models`,
+  `/registry/models` (rows and facets), `/registry/tree`, `/capabilities`
+  (only the providers the project holds a model of; no environment variable
+  names, price pages or server settings), `/plan` (`considered`, `candidates`).
+  `get_usage`, `/usage`, `/usage/export` answer for the project's own rows.
+- Runs are the project's own: another project's `run_id` answers 404 on read
+  and on cancel, the list shows only its own, and a `client_request_id` is
+  unique per project, not per installation.
+- A parameter that names the model past the registry row (an adapter's
+  `MODEL_PARAMS`; today `model` of `claude-cli`) is `model_not_allowed` for a
+  project, with `hint: {kind: "drop_param", param}`: no row stands behind the
+  name, so nothing could have granted it. The operator may still send it.
+- A project is not told how the installation is set up: an error's
+  `hint.env_var` is dropped (in the envelope and in the MCP error text),
+  `/plan` returns no `warnings`, and the `available` / `configured` flags of
+  `/capabilities.tasks` are computed from the project's own providers.
+- Not owned: a stored file. `/blobs/{ref}` is readable by any caller that
+  holds the ref, and a ref can be attached to any project's run. Refs are
+  random (uuid4) and no project endpoint lists another project's; ownership of
+  blobs is not implemented.
+- Code that runs with no caller at all (a test driving `ModelRouter`, a job
+  inside the process) is unrestricted and logs `project_id = NULL`. Nothing
+  reachable over the network produces that state.
+
+### Administration (operator only)
+
+| Endpoint | Does |
+|---|---|
+| `GET /projects` | list with counts: models, live tokens, last use |
+| `POST /projects` | create `{id, name, contact_email?, expires_at?, app_url?, app_name?}` |
+| `GET /projects/{id}` | the card: `project`, `tokens` (no hashes), `models`, `log_models` |
+| `PATCH /projects/{id}` | only the fields sent; an explicit `null` clears |
+| `POST /projects/{id}/tokens` | issue `{label}`; the only answer that carries `token` |
+| `DELETE /projects/{id}/tokens/{token_id}` | revoke |
+| `PUT /projects/{id}/models` | replace the grant with `{models: [{service_provider_id, model_id}]}` |
+| `GET /projects/unassigned-logs` | identities on rows with no project: `{field: app\|client_id, value, rows, last_at}` |
+| `POST /projects/{id}/assign-logs` | attach those rows: `{field, value}` |
+
+`log_models` is what the project's rows ran on; with `assign-logs` it is how a
+grant is filled for an application that called before projects existed. The
+console screen is «Проекты» (`/projects`).
+
+### Planned (44–49)
+
 - **Perimeter.** `service_providers.perimeter` is `internal` or `external`;
   `projects.perimeter_only` removes external providers before selection.
 - **Limit.** `projects.limit_rub` per calendar month over
@@ -454,13 +547,15 @@ table shapes and the open questions. The client-side change is described in
   `get_request`, `reply_request` as MCP tools and under `/api/v1/project`.
   The operator's actions: approve, approve with edits, reject, reply.
 
-New error codes, in the existing envelope:
+Error codes, in the existing envelope. The first four are live; the rest
+arrive with their waves.
 
 | Code | Status | Raised when |
 |---|---|---|
 | `unauthenticated` | 401 | no token, an unknown or revoked one |
 | `project_suspended` | 403 | the project is suspended, closed or past `expires_at` |
-| `model_not_allowed` | 403 | the pair is not in the project's grant; `hint` names `request_change` |
+| `operator_only` | 403 | a project token on an administrative endpoint |
+| `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project"}` (wave E adds `request_change`) |
 | `outside_perimeter` | 403 | a `perimeter_only` project pinned an external provider |
 | `limit_exceeded` | 402 | the month's `limit_rub` is spent; not retriable; `hint` has limit, spent, period end |
 | `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`; retriable, `retry_after_s` |
@@ -482,11 +577,13 @@ any other caller see the same shapes.
 
 ### Console login
 
-- `WEB_AUTH_HTPASSWD` set: every path except `/health`, `/mcp`, `/public/blobs/*`,
-  `/login` and the two stylesheets needs a session. A page `GET` without one
-  answers 303 to `/login?next=<path>`; anything else answers 401 with
+- `WEB_AUTH_HTPASSWD` set: every path except `/health`, `/public/blobs/*`,
+  `/login` and the two stylesheets needs a session, or on `/api/*` and
+  `/blobs/*` a project token (see «Who is calling»); `/mcp` takes a project
+  token only. A page `GET` without a session answers 303 to
+  `/login?next=<path>`; anything else answers 401 with
   `{"error": {"code": "unauthenticated", …}}`, and the console's API client
-  turns that into the same redirect. Unset: no gate (local dev).
+  turns that into the same redirect. Unset: the console is open (local dev).
 - `/login` is a plain form (`autocomplete="username"` / `"current-password"`) so
   password managers fill it. Users come from the htpasswd file (apr1, `{SHA}`,
   bcrypt when the module is installed). `next` accepts only a same-site path.
@@ -496,9 +593,9 @@ any other caller see the same shapes.
   generated once into `web_session.key` beside the database.
 - 10 failed sign-ins from one address in 10 minutes answer 429 for the rest of
   the window. `POST /logout` clears the cookie.
-- A request on loopback without `X-Real-IP` / `X-Forwarded-For` (a service on
-  this host calling `127.0.0.1:8088`) is let through, as nginx's Basic auth never
-  saw it either. `WEB_AUTH_TRUST_LOOPBACK=false` closes that.
+- A request on loopback gets no exemption (it had one until ADR-0011): a
+  service on this host calling `127.0.0.1:8088` is a project and sends its
+  token.
 
 ### The `Run` envelope
 
@@ -808,8 +905,13 @@ rather than rely on the model to leave a non-document alone.
 
 ### Response files
 
-Blobs render inline only for `image/*` and `audio/*`; everything else is
-`Content-Disposition: attachment`. Always `X-Content-Type-Options: nosniff`,
+Blobs render inline only for raster pictures (`image/png`, `jpeg`, `webp`,
+`gif`) and `audio/*`; everything else, SVG included, is
+`Content-Disposition: attachment`, and `/thumb` answers 404 for it. Every blob
+carries `Content-Security-Policy: sandbox; default-src 'none'; …`: a project
+can upload a file, the operator opens it from «Картинки», and a file that
+rendered as a document of the console's origin would run with the operator's
+session. Always `X-Content-Type-Options: nosniff`,
 immutable long cache (the ref is generated per payload) and byte-range support
 so an audio player can seek.
 
@@ -1254,7 +1356,7 @@ everything.
   sha256 hashes; the runtime libraries are the `local` extra
   (`pip install -e '.[anthropic,local]'`, as the scripts do).
 - Endpoints: `GET /health` (open, status only); `/mcp` (Streamable HTTP, requires
-  `Authorization: Bearer $AUTH_TOKEN` when set, enforced by a pure-ASGI middleware);
+  `Authorization: Bearer <project token>`, enforced by a pure-ASGI middleware);
   web console `/`, `/registry`, `/logs` (guarded by the app's login page, see
   «Console login»).
 

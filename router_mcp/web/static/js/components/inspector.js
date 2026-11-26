@@ -200,7 +200,10 @@ function requestTab(run, labels) {
     ['Канал', labels?.channels?.[run.channel]?.label || run.channel],
     ['Инструмент', run.tool],
     ['Клиент', run.client_id],
-    // The site wins over the name; both halves are in the request snapshot.
+    // Who called: resolved from the token, never taken from the request.
+    ['Проект', run.project_id],
+    // What a provider was told about the application. Since projects this is
+    // the project's own site and name; on older rows, what the caller sent.
     ['Приложение', run.app || req.app_url || req.app_name],
     ['Ключ идемпотентности', req.client_request_id,
       { copy: Boolean(req.client_request_id) }],

@@ -14,8 +14,9 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 
-from router_mcp.app import WebAuthMiddleware
+from router_mcp.app import GateMiddleware
 from router_mcp.config import Settings
+from router_mcp.domain.errors import Unauthenticated
 from router_mcp.web.auth import COOKIE_NAME, WebAuth, auth_router, md5_crypt, verify_password
 
 PASSWORD = "пароль test"
@@ -34,10 +35,16 @@ def _settings(tmp_path, **extra) -> Settings:
     )
 
 
+async def _no_tokens(token: str):
+    raise Unauthenticated("Unknown or revoked project token")
+
+
 def _app(settings: Settings) -> FastAPI:
     app = FastAPI()
     app.state.web_auth = WebAuth.from_settings(settings)
-    app.add_middleware(WebAuthMiddleware, auth=app.state.web_auth)
+    app.add_middleware(
+        GateMiddleware, auth=app.state.web_auth, authenticate=_no_tokens
+    )
     app.include_router(auth_router)
 
     async def ok():
@@ -88,8 +95,10 @@ def test_api_without_session_answers_401_envelope(client):
 
 
 def test_open_paths_need_no_session(client):
-    for path in ("/health", "/mcp/", "/static/app.css", "/public/blobs/abc"):
+    for path in ("/health", "/static/app.css", "/public/blobs/abc"):
         assert client.get(path).status_code == 200, path
+    # /mcp is not the console's: a session does not open it, a project token does.
+    assert client.get("/mcp/").status_code == 401
     # Page code is not part of the login page; it stays behind the gate.
     assert client.get("/static/js/pages/run.js").status_code == 303
 
@@ -166,18 +175,21 @@ def test_failures_are_throttled(client):
     assert r.status_code == 429
 
 
-def test_loopback_without_proxy_headers_is_trusted(tmp_path):
+def test_loopback_is_not_trusted(tmp_path):
+    """A neighbouring service on this host used to pass with no credentials.
+    It is a project now and brings its token (ADR-0011)."""
     app = _app(_settings(tmp_path))
     direct = TestClient(app, client=("127.0.0.1", 50000), follow_redirects=False)
-    assert direct.get("/api/v1/health/summary").status_code == 200
-    proxied = direct.get("/api/v1/health/summary", headers={"X-Real-IP": "203.0.113.5"})
-    assert proxied.status_code == 401
-
-
-def test_loopback_trust_can_be_turned_off(tmp_path):
-    app = _app(_settings(tmp_path, WEB_AUTH_TRUST_LOOPBACK=False))
-    direct = TestClient(app, client=("127.0.0.1", 50000), follow_redirects=False)
     assert direct.get("/api/v1/health/summary").status_code == 401
+
+
+def test_a_retired_setting_in_env_does_not_stop_the_service(tmp_path):
+    """Unknown keys in `.env` are refused, and every deployed file still has
+    these two: they must load, and be read by nothing."""
+    env = tmp_path / ".env"
+    env.write_text("AUTH_TOKEN=old-shared-token\nWEB_AUTH_TRUST_LOOPBACK=true\n")
+    settings = Settings(_env_file=str(env), DB_PATH=str(tmp_path / "r.db"))
+    assert settings.retired_auth_token == "old-shared-token"
 
 
 def test_gate_is_off_without_htpasswd(tmp_path):

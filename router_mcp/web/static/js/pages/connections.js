@@ -147,9 +147,7 @@ function renderReports(reports) {
 async function loadMcp() {
   const mcp = await api('/mcp/summary');
   $('mcp-endpoint').textContent = `${window.location.origin}${mcp.endpoint}`;
-  $('mcp-auth').textContent = mcp.auth_required
-    ? 'требуется Bearer-токен · режим без сохранения состояния'
-    : 'без токена · режим без сохранения состояния';
+  $('mcp-auth').textContent = 'нужен токен проекта · режим без сохранения состояния';
 
   const body = document.querySelector('#tools tbody');
   clear(body);
@@ -198,9 +196,7 @@ async function loadMcp() {
     mcpServers: {
       'model-router': {
         url: `${window.location.origin}/mcp`,
-        ...(mcp.auth_required
-          ? { headers: { Authorization: 'Bearer <токен>' } }
-          : {}),
+        headers: { Authorization: 'Bearer <токен проекта>' },
       },
     },
   };

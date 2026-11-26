@@ -20,6 +20,7 @@ export const FILTER_IDS = {
   user: 'f-user',
   provider: 'f-provider',
   model: 'f-model',
+  project: 'f-project',
   app: 'f-app',
   status: 'f-status',
   task: 'f-task',
@@ -33,7 +34,12 @@ export const FILTER_IDS = {
 };
 
 // Text boxes are search fields with a datalist behind them.
-const TEXT_FIELDS = { user: 'f-user-options', model: 'f-model-options', app: 'f-app-options' };
+const TEXT_FIELDS = {
+  user: 'f-user-options',
+  model: 'f-model-options',
+  project: 'f-project-options',
+  app: 'f-app-options',
+};
 // Lists that come from the server glossary rather than the markup.
 const GLOSSARY_FIELDS = { task: 'tasks', modality: 'modalities' };
 

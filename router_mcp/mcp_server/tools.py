@@ -5,6 +5,11 @@ shape the result. The external user id is an explicit argument — MCP clients a
 themselves the "user" of this server, so the end-user id is application data the
 caller must forward.
 
+Who is calling is not an argument. The gate in `app.py` resolves the Bearer
+token on `/mcp` to a project before a tool runs (ADR-0011); every tool starts
+by asking for that caller and fails as `unauthenticated` without one, and the
+router bounds the request by the project's grant.
+
 Binary payloads cross MCP as base64 (audio_b64, image_b64), since tool results
 are JSON.
 """
@@ -17,6 +22,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from router_mcp.domain.caller import current_caller, require_caller
 from router_mcp.domain.errors import BadRequest, RouterError
 from router_mcp.domain.messages import Attachment, FallbackPolicy, RouterRequest
 from router_mcp.domain.task import Task
@@ -41,6 +47,9 @@ async def dispatch_tool(request: RouterRequest):
     reading text; without them "provider not configured" is a dead end.
     """
     try:
+        # Fail closed: a tool reached with no caller must not run as nobody,
+        # because to the router "nobody" is this process itself.
+        require_caller()
         return await get_core().router.dispatch(request)
     except RouterError as exc:
         facts = [f"code={exc.code}"]
@@ -52,7 +61,10 @@ async def dispatch_tool(request: RouterRequest):
             facts.append(f"provider_status={exc.provider_status}")
         if exc.retry_after_s is not None:
             facts.append(f"retry_after_s={exc.retry_after_s}")
-        if exc.hint and exc.hint.get("env_var"):
+        caller = current_caller()
+        # The variable to set is the operator's next step; a project gets the
+        # code and the provider, which is all it can act on.
+        if exc.hint and exc.hint.get("env_var") and (caller is None or caller.operator):
             facts.append(f"env_var={exc.hint['env_var']}")
         raise type(exc)(f"{exc} [{' '.join(facts)}]") from exc
 
@@ -73,13 +85,34 @@ async def list_models(
     coarser billing group (`chat`/`image`/`stt`/`tts`/`audio`/`video`/`cli`) and
     is kept for callers written before tasks existed. Models of a disabled
     provider are left out: routing would refuse them anyway.
+
+    The list is the calling project's grant: the models its token may use, and
+    no others. A request without `model_id` is routed inside the same list.
     """
     core = get_core()
+    grant = await core.router.grant(require_caller())
     models = await core.registry.get_models(
         task=task, modality=modality, tier=tier, provider=provider
     )
     enabled = await core.db.get_enabled_provider_ids()
-    return [model_to_dict(m) for m in models if m.service_provider_id in enabled]
+    return [
+        model_to_dict(m)
+        for m in models
+        if m.service_provider_id in enabled
+        and (grant is None or (m.service_provider_id, m.model_id) in grant)
+    ]
+
+
+@mcp.tool()
+async def get_project() -> dict[str, Any]:
+    """What the calling project is: its name, state and the models granted to it.
+
+    Call it first with a new token: it answers whether the token works. `models`
+    is the grant as (provider, model_id) pairs with the tasks each can do; a
+    model missing here answers `model_not_allowed`, and getting it added is a
+    request to the operator, not a fault of the router.
+    """
+    return await get_core().projects.describe(require_caller())
 
 
 @mcp.tool()
@@ -103,13 +136,8 @@ async def chat(
     history). `model_id` pins a specific model; otherwise the router picks one by
     `tier`/`provider` hints.
 
-    `app_url` / `app_name` identify the application making the request: the site
-    it runs on wins, a plain name is the fallback. The identity is logged, the
-    journal filters by it, and providers that take such a parameter receive it
-    (OpenRouter's HTTP-Referer / X-Title). Omitted, the request is made as the
-    router itself. Note: OpenRouter attributes by the URL's *domain* and cuts
-    the path — a page on someone else's site (https://dzen.ru/yourblog) is
-    recorded as that domain's app, so pass a domain your app owns.
+    `app_url` / `app_name` are accepted and ignored: the application is known
+    from the project token, and its site and name are kept on the project.
 
     Pass `images_b64` to ask about pictures. The task then becomes `image-to-text`
     and only models that declare it are eligible — a model that can *draw* is not
@@ -185,7 +213,7 @@ async def decide(
     The reply carries `answers`, name → {type, noul: 0.96} | {type, choice,
     confidence, probabilities} | {type, score, confidence, probabilities,
     legend}, plus the usual usage and cost. `text` is accepted as an alias for
-    a string `state`. `fallback` and `app_url`/`app_name` work as in `chat`.
+    a string `state`. `fallback` works as in `chat`.
     """
     if state is None or state == "":
         state = text
@@ -231,8 +259,7 @@ async def generate_image(
     app_name: str | None = None,
 ) -> dict[str, Any]:
     """Generate an image from a text prompt. Returns image(s) as base64 and/or
-    URLs, with usage and cost. `fallback` and `app_url`/`app_name` work as in
-    `chat`."""
+    URLs, with usage and cost. `fallback` works as in `chat`."""
     core = get_core()
     request = RouterRequest(
         task=Task.TEXT_TO_IMAGE,
@@ -276,7 +303,7 @@ async def edit_image(
     the call fails saying so.
 
     `mask_b64` marks the region to change, where the model accepts one.
-    `fallback` and `app_url`/`app_name` work as in `chat`.
+    `fallback` works as in `chat`.
     """
     core = get_core()
     attachments = [Attachment(kind="image", mime=mime, data=base64.b64decode(image_b64))]
@@ -316,7 +343,7 @@ async def transcribe(
     app_name: str | None = None,
 ) -> dict[str, Any]:
     """Transcribe base64-encoded audio to text (speech-to-text).
-    `fallback` and `app_url`/`app_name` work as in `chat`."""
+    `fallback` works as in `chat`."""
     request = RouterRequest(
         task=Task.SPEECH_TO_TEXT,
         external_user_id=external_user_id,
@@ -348,7 +375,7 @@ async def synthesize_speech(
     app_name: str | None = None,
 ) -> dict[str, Any]:
     """Synthesize speech from text (text-to-speech). Returns base64 audio.
-    `fallback` and `app_url`/`app_name` work as in `chat`."""
+    `fallback` works as in `chat`."""
     core = get_core()
     merged = dict(params or {})
     if voice:
@@ -385,7 +412,7 @@ async def run_cli(
     """Run a prompt through a local CLI engine (`codex` or `claude`).
 
     `cwd` (optional) must be under a server-allowed root. Returns the engine's
-    text output with usage and cost. `app_url`/`app_name` work as in `chat`.
+    text output with usage and cost.
     """
     engine = engine.strip().lower()
     if engine not in ("codex", "claude"):
@@ -418,9 +445,17 @@ async def get_usage(
     external_user_id: str | None = None,
     since: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregated per-user usage: request count, total tokens, total cost (USD)."""
+    """Aggregated per-user usage: request count, total tokens, total cost (USD).
+
+    Counts the calling project's own requests only.
+    """
     core = get_core()
-    rows = await core.db.get_usage(external_user_id=external_user_id, since=since)
+    caller = require_caller()
+    rows = await core.db.get_usage(
+        external_user_id=external_user_id,
+        since=since,
+        project_id=None if caller.operator else caller.project_id,
+    )
     return [
         {
             "external_user_id": r.external_user_id,

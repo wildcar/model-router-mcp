@@ -17,6 +17,7 @@ import json
 import mimetypes
 from typing import Any
 
+from router_mcp.domain.caller import current_caller
 from router_mcp.domain.errors import RouterError
 from router_mcp.domain.messages import RouterRequest
 from router_mcp.routing.router import DispatchResult
@@ -92,6 +93,7 @@ def _run(
     tool: str | None,
     client_id: str | None,
     app: str | None,
+    project_id: str | None,
     model: dict[str, Any],
     requested_model: str | None,
     fallback: dict[str, Any] | None,
@@ -129,6 +131,9 @@ def _run(
         # when the caller did not say — the request then went out as the router
         # itself, and inventing that here would hide who really called.
         "app": app,
+        # The project the request ran as (ADR-0011). Null on a row from before
+        # projects that nobody has attached yet.
+        "project_id": project_id,
         "model": model,
         "requested_model": requested_model,
         "fallback": fallback,
@@ -299,6 +304,7 @@ def run_from_dispatch(
         tool=request.tool if request else None,
         client_id=request.client_id if request else None,
         app=request.app if request else None,
+        project_id=request.project_id if request else None,
         model=_model(response.provider, response.model_id),
         requested_model=result.requested_model_id,
         fallback=_fallback(result.requested_model_id, result.fallback_reason),
@@ -370,6 +376,7 @@ def run_from_log(row: dict[str, Any]) -> dict[str, Any]:
         tool=row.get("tool"),
         client_id=row.get("client_id"),
         app=row.get("app"),
+        project_id=row.get("project_id"),
         model=_model(row.get("service_provider_id"), row.get("model_id")),
         requested_model=row.get("requested_model_id"),
         fallback=_fallback(row.get("requested_model_id"), row.get("fallback_reason")),
@@ -575,6 +582,7 @@ def image_card(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": row.get("created_at"),
         "external_user_id": row.get("external_user_id"),
         "app": row.get("app"),
+        "project_id": row.get("project_id"),
         "provider": row.get("service_provider_id"),
         "model_id": row.get("model_id"),
         "task": row.get("task"),
@@ -603,7 +611,14 @@ def error_envelope(exc: RouterError) -> dict[str, Any]:
 
     `log_id` is the load-bearing field: every error screen offers "open in the
     log", and the row is written before the exception leaves the router.
+
+    A project is not told which environment variable the installation lacks:
+    that hint is the operator's next action and nobody else's.
     """
+    hint = exc.hint
+    caller = current_caller()
+    if hint and "env_var" in hint and caller is not None and not caller.operator:
+        hint = {k: v for k, v in hint.items() if k != "env_var"}
     return {
         "error": {
             "type": type(exc).__name__,
@@ -615,7 +630,7 @@ def error_envelope(exc: RouterError) -> dict[str, Any]:
             "retriable": exc.retriable,
             "provider_status": exc.provider_status,
             "retry_after_s": exc.retry_after_s,
-            "hint": exc.hint,
+            "hint": hint,
         }
     }
 

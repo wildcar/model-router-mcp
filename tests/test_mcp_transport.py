@@ -16,15 +16,24 @@ from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
 
 from router_mcp.app import (
-    McpBearerAuthMiddleware,
+    GateMiddleware,
     McpTrailingSlashMiddleware,
     mcp_transport_security,
 )
+from router_mcp.domain.caller import Caller
+from router_mcp.domain.errors import Unauthenticated
 
-TOKEN = "secret-token"
+TOKEN = "mrp_secret-token"
+BEARER = {"Authorization": f"Bearer {TOKEN}"}
 
 
-def _make_app(token: str | None = None) -> Starlette:
+async def _authenticate(token: str) -> Caller:
+    if token != TOKEN:
+        raise Unauthenticated("Unknown or revoked project token")
+    return Caller(project_id="test", name="Test")
+
+
+def _make_app() -> Starlette:
     """Mirror build_app's shape: a sub-app with route "/" mounted at /mcp."""
 
     async def echo(request):
@@ -33,21 +42,23 @@ def _make_app(token: str | None = None) -> Starlette:
 
     sub = Starlette(routes=[Route("/", echo, methods=["GET", "POST"])])
     app = Starlette(routes=[Mount("/mcp", app=sub), Route("/health", echo)])
-    app.add_middleware(McpBearerAuthMiddleware, token=token)
+    app.add_middleware(GateMiddleware, auth=None, authenticate=_authenticate)
     app.add_middleware(McpTrailingSlashMiddleware)
     return app
 
 
 def test_slashless_mcp_is_served_not_redirected():
     client = TestClient(_make_app())
-    response = client.post("/mcp", content=b"x" * 1024, follow_redirects=False)
+    response = client.post(
+        "/mcp", content=b"x" * 1024, headers=BEARER, follow_redirects=False
+    )
     assert response.status_code == 200
     assert response.json() == {"path": "/mcp/", "body_len": 1024}
 
 
 def test_trailing_slash_path_still_served():
     client = TestClient(_make_app())
-    response = client.post("/mcp/", content=b"x", follow_redirects=False)
+    response = client.post("/mcp/", content=b"x", headers=BEARER, follow_redirects=False)
     assert response.status_code == 200
 
 
@@ -57,14 +68,17 @@ def test_other_paths_not_rewritten():
 
 
 def test_rewrite_applies_before_auth_check():
-    client = TestClient(_make_app(TOKEN))
+    client = TestClient(_make_app())
     response = client.post(
         "/mcp",
         content=b"x",
-        headers={"Authorization": f"Bearer {TOKEN}"},
+        headers=BEARER,
         follow_redirects=False,
     )
     assert response.status_code == 200
+    # Without the rewrite the slash-less path would not even be recognised as
+    # /mcp/ by the routes behind; without a token it never gets that far.
+    assert client.post("/mcp", content=b"x", follow_redirects=False).status_code == 401
 
 
 def test_unauthorized_body_is_drained_before_401():
@@ -78,7 +92,7 @@ def test_unauthorized_body_is_drained_before_401():
     async def app(scope, receive, send):  # pragma: no cover - never reached
         raise AssertionError("unauthorized request must not reach the app")
 
-    gate = McpBearerAuthMiddleware(app, token=TOKEN)
+    gate = GateMiddleware(app, auth=None, authenticate=_authenticate)
 
     chunks = [b"a" * 1024, b"b" * 1024, b""]
 

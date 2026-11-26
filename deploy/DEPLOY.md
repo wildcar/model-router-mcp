@@ -59,7 +59,7 @@ sudo -u modelrouter sed -i \
     .env
 # Fill the rest by editing .env (as root/keeper):
 #   OPENROUTER_API_KEY=...
-#   AUTH_TOKEN=$(openssl rand -hex 32)   # required for /mcp over the internet
+#   WEB_AUTH_HTPASSWD=/etc/nginx/model-router.htpasswd   # required: without it the console and /api are open
 #   MCP_ALLOWED_HOSTS=router.example.com # else /mcp via nginx answers 421 Invalid Host header
 sudo chmod 600 .env
 ```
@@ -169,7 +169,9 @@ curl -fsS http://127.0.0.1:8088/health
 ```
 
 - **MCP endpoint:** `https://router.example.com/mcp` — clients must send
-  `Authorization: Bearer <AUTH_TOKEN>`.
+  `Authorization: Bearer <project token>`. Tokens are issued in the console
+  under «Проекты», one project per calling application; the same token works
+  on `/api/v1`. A service on this host calling `127.0.0.1:8088` needs one too.
 - **Web console:** `https://router.example.com/` — sign-in page `/login`, users
   from the htpasswd file named by `WEB_AUTH_HTPASSWD` in `.env`
   (`htpasswd -B` lines need `pip install bcrypt`; `-m`/apr1 works as is).

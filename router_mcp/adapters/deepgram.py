@@ -61,6 +61,14 @@ class DeepgramAdapter(RetryClientMixin, ProviderAdapter):
             and requested_model.lower() != "nova-2"
         ):
             payload = await self._listen(audio, mime, "nova-2")
+            # Said, not made quietly: the router carries this into the log and
+            # the reply the way it carries a ladder fallback.
+            substituted = (
+                f"deepgram refused {requested_model} for this key "
+                "(INSUFFICIENT_PERMISSIONS); transcribed by nova-2"
+            )
+        else:
+            substituted = None
 
         transcript = self._extract_transcript(payload)
         duration = self._extract_duration(payload)
@@ -70,6 +78,7 @@ class DeepgramAdapter(RetryClientMixin, ProviderAdapter):
             model_id=requested_model,
             usage=Usage(audio_seconds=duration, raw=payload.get("metadata", {}) if isinstance(payload, dict) else {}),
             text=transcript,
+            raw_meta={"fallback_reason": substituted} if substituted else {},
         )
 
     async def _listen(self, audio: bytes, mime: str, model: str) -> dict[str, Any]:

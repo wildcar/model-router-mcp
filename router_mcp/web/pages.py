@@ -1,4 +1,4 @@
-"""Jinja2-rendered pages: the seven screens of the console.
+"""Jinja2-rendered pages: the screens of the console.
 
 Pages are frames only — markup plus which page module drives it. Behaviour lives
 in `static/js/pages/*.js`; no template contains logic in a `<script>` block
@@ -54,6 +54,11 @@ async def page_overview(request: Request) -> HTMLResponse:
 @pages_router.get("/models", response_class=HTMLResponse)
 async def page_models(request: Request) -> HTMLResponse:
     return _page(request, "models.html", "models", "models")
+
+
+@pages_router.get("/projects", response_class=HTMLResponse)
+async def page_projects(request: Request) -> HTMLResponse:
+    return _page(request, "projects.html", "projects", "projects")
 
 
 @pages_router.get("/logs", response_class=HTMLResponse)
