@@ -321,6 +321,47 @@ function providerRoutingField(model) {
   return box;
 }
 
+// What the router adds to every request to this model on its own. For a
+// connection made in the console (`openai-compat`): a self-hosted Qwen writes
+// its reasoning into the answer until the request switches thinking off, and
+// no caller should have to know that.
+function defaultParamsField(model) {
+  const box = el('div', undefined, { className: 'input-map' });
+  box.appendChild(el('h3', 'Параметры по умолчанию'));
+  box.appendChild(el('p',
+    'Объект JSON, который роутер добавляет в каждый запрос к этой модели, например '
+    + '{"chat_template_kwargs": {"enable_thinking": false}}. Параметр, который '
+    + 'прислал вызывающий, перекрывает одноимённый отсюда. Пустое поле: ничего '
+    + 'не добавляется.',
+    { className: 'hint' }));
+  const wrap = el('label', undefined, { className: 'price-field' });
+  const input = el('textarea', undefined, { id: 'edit-default-params' });
+  const params = model.default_params || {};
+  input.value = Object.keys(params).length ? JSON.stringify(params, null, 2) : '';
+  input.placeholder = '{"chat_template_kwargs": {"enable_thinking": false}}';
+  input.rows = 4;
+  wrap.appendChild(input);
+  box.appendChild(wrap);
+  return box;
+}
+
+function readDefaultParams() {
+  const field = $('edit-default-params');
+  if (!field) return null;
+  const text = field.value.trim();
+  if (!text) return {};
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error('Параметры по умолчанию: это не JSON');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Параметры по умолчанию: нужен объект {...}');
+  }
+  return value;
+}
+
 function readProviderRouting() {
   const field = $('edit-provider-routing');
   if (!field) return null;
@@ -497,6 +538,8 @@ function select(model) {
   if (takesImages(model)) card.appendChild(inputMapFields(model));
   card.appendChild(extraParamsField(model));
   if (model.service_provider === 'openrouter') card.appendChild(providerRoutingField(model));
+  const connection = (caps?.providers || []).find((p) => p.id === model.service_provider);
+  if (connection?.adapter === 'openai-compat') card.appendChild(defaultParamsField(model));
   card.appendChild(descriptionField(model));
 
   const origin = caps.labels.price_source_kinds[model.price_source_kind];
@@ -684,6 +727,7 @@ async function save(model) {
     ? Number(computeField.value) : null;
   const extra = readExtraParams();
   const routing = readProviderRouting();
+  const defaults = readDefaultParams();
   const schedule = readPriceSchedule(model);
   const descriptionBox = $('edit-description');
   if (!confirmJump('Промпт', model.prompt_price * 1e6, prompt)) return;
@@ -702,6 +746,8 @@ async function save(model) {
       ...(extra === null ? {} : { extra_params: extra }),
       // Only when drawn (OpenRouter rows); an empty field clears the pinning.
       ...(routing === null ? {} : { provider_routing: routing }),
+      // Only when drawn (connections made in the console); empty clears it.
+      ...(defaults === null ? {} : { default_params: defaults }),
       // Only when the field was drawn; an empty field clears the text.
       ...(descriptionBox ? { description: descriptionBox.value.trim() } : {}),
       // Same rule as the roles: only when the operator could see the field, and

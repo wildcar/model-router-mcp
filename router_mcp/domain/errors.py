@@ -101,6 +101,20 @@ class ModelNotAllowed(RouterError):
     http_status = 403
 
 
+class OutsidePerimeter(RouterError):
+    """A perimeter-only project asked for a provider outside the perimeter.
+
+    Not `model_not_allowed`: the pair may well be in the project's grant. The
+    refusal says the request would have left the network the project's data
+    must stay in, which is a different fact for whoever reads it and a
+    different thing to fix (clear the flag, or grant an inside model). Never a
+    fallback trigger, for the reason `ModelNotAllowed` is not one.
+    """
+
+    code = "outside_perimeter"
+    http_status = 403
+
+
 class ImageTooLarge(BadRequest):
     """An input image above the pixel cap a local model will decode.
 

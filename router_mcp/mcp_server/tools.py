@@ -90,7 +90,9 @@ async def list_models(
     no others. A request without `model_id` is routed inside the same list.
     """
     core = get_core()
-    grant = await core.router.grant(require_caller())
+    caller = require_caller()
+    grant = await core.router.grant(caller)
+    fence = await core.router.fence(caller)
     models = await core.registry.get_models(
         task=task, modality=modality, tier=tier, provider=provider
     )
@@ -100,6 +102,7 @@ async def list_models(
         for m in models
         if m.service_provider_id in enabled
         and (grant is None or (m.service_provider_id, m.model_id) in grant)
+        and m.service_provider_id not in fence
     ]
 
 

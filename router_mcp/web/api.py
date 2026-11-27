@@ -42,6 +42,7 @@ from router_mcp.domain.task import (
 )
 from router_mcp.mcp_server.serialize import model_to_dict
 from router_mcp.registry.models import PriceSchedule, RegistryModel
+from router_mcp.storage.database import ROW_ADAPTER
 from router_mcp.runtime import get_core
 from router_mcp.web import capabilities, health, mcp_summary, public_blobs, retention, thumbs
 from router_mcp.web.access import api_gate, own_project, project_api
@@ -54,11 +55,16 @@ api_router = APIRouter(dependencies=[Depends(api_gate)])
 blob_router = APIRouter()
 
 
-def _narrowed(models: list[RegistryModel], grant) -> list[RegistryModel]:
-    """Rows a caller may see: all of them, or the pairs of its grant."""
-    if grant is None:
-        return models
-    return [m for m in models if (m.service_provider_id, m.model_id) in grant]
+def _narrowed(
+    models: list[RegistryModel], grant, fence: frozenset[str] = frozenset()
+) -> list[RegistryModel]:
+    """Rows a caller may see: all of them, or the pairs of its grant — and,
+    for a perimeter-only project, none served from outside the perimeter."""
+    return [
+        m for m in models
+        if (grant is None or (m.service_provider_id, m.model_id) in grant)
+        and m.service_provider_id not in fence
+    ]
 
 # What a model input property can be called. Deliberately strict: the value is
 # stored in a comma-joined column and ends up as a key in a provider's JSON body.
@@ -237,10 +243,6 @@ class ManualModelBody(BaseModel):
     description: str | None = None
 
 
-class ProviderPatch(BaseModel):
-    enabled: bool
-
-
 @api_router.get("/capabilities")
 @project_api
 async def api_capabilities() -> dict[str, Any]:
@@ -259,7 +261,10 @@ async def api_capabilities() -> dict[str, Any]:
         return payload
     # A project learns about the providers it was granted a model of, and
     # nothing about how the installation is set up.
-    return capabilities.narrowed(payload, {provider for provider, _ in grant})
+    fence = await core.router.fence()
+    return capabilities.narrowed(
+        payload, {provider for provider, _ in grant if provider not in fence}
+    )
 
 
 class PlanBody(BaseModel):
@@ -377,7 +382,7 @@ async def api_models(
     models = await core.registry.get_models(
         task=task, modality=modality, tier=tier, provider=provider
     )
-    models = _narrowed(models, await core.router.grant())
+    models = _narrowed(models, await core.router.grant(), await core.router.fence())
     items = [model_to_dict(m) for m in models]
     return page(items, total=len(items))
 
@@ -1051,17 +1056,98 @@ async def api_providers() -> dict[str, Any]:
             "pricing_url": p.pricing_url,
             # By name only: the console must never learn a secret's value.
             "env_var": core.adapters[p.id].env_var if p.id in core.adapters else None,
+            # Where requests to it go, and whether the row is one an operator
+            # made here (editable, deletable) or one this build ships.
+            "perimeter": p.perimeter,
+            "catalog_scope": p.catalog_scope,
+            "editable": p.adapter == ROW_ADAPTER,
         }
         for p in providers
     ]
     return page(items, total=len(items))
 
 
-@api_router.patch("/registry/providers/{provider_id}")
-async def api_patch_provider(provider_id: str, body: ProviderPatch) -> dict[str, Any]:
+class ProviderRowBody(BaseModel):
+    id: str
+    display_name: str
+    base_url: str
+    perimeter: str                      # internal | external
+    catalog_scope: str | None = None    # full | browse; default follows the perimeter
+    pricing_url: str | None = None
+
+
+class ProviderRowPatch(BaseModel):
+    """`enabled` is the switch every provider has; the rest only a row-defined
+    one (`openai-compat`). Only the fields that were sent are written."""
+
+    enabled: bool | None = None
+    display_name: str | None = None
+    base_url: str | None = None
+    perimeter: str | None = None
+    catalog_scope: str | None = None
+    pricing_url: str | None = None
+
+
+async def _provider_card(provider_id: str, sync: dict[str, Any] | None = None) -> dict[str, Any]:
     core = get_core()
-    await core.db.set_provider_enabled(provider_id, body.enabled)
-    return {"id": provider_id, "enabled": body.enabled}
+    row = await core.provider_rows.get(provider_id)
+    adapter = core.adapters.get(provider_id)
+    card = row.as_dict() | {
+        "configured": adapter is not None and adapter.is_configured(),
+        "env_var": adapter.env_var if adapter is not None else None,
+        "editable": row.adapter == ROW_ADAPTER,
+    }
+    if sync is not None:
+        card["sync"] = sync
+    return card
+
+
+async def _sync_row(provider_id: str) -> dict[str, Any]:
+    """Read the new connection's model list once, so the operator sees at once
+    whether the address answers. A failure is reported, never raised: the row
+    is saved either way and can be corrected."""
+    core = get_core()
+    try:
+        return (await core.registry.sync_provider(provider_id)).as_dict()
+    except Exception as exc:  # pragma: no cover - defensive
+        return {"provider_id": provider_id, "skipped": f"sync failed: {exc}"}
+
+
+@api_router.post("/registry/providers", status_code=201)
+async def api_create_provider(body: ProviderRowBody) -> dict[str, Any]:
+    """Add a provider that speaks the OpenAI API (ADR-0011): a server of ours,
+    a gateway. The key is never sent here: it is read from the environment as
+    `PROVIDER_<ID>_API_KEY`, and the answer names that variable."""
+    core = get_core()
+    row = await core.provider_rows.create(
+        body.id, body.display_name, body.base_url, body.perimeter,
+        catalog_scope=body.catalog_scope, pricing_url=body.pricing_url,
+    )
+    return await _provider_card(row.id, await _sync_row(row.id))
+
+
+@api_router.delete("/registry/providers/{provider_id}")
+async def api_delete_provider(provider_id: str) -> dict[str, Any]:
+    await get_core().provider_rows.delete(provider_id)
+    return {"id": provider_id, "deleted": True}
+
+
+@api_router.patch("/registry/providers/{provider_id}")
+async def api_patch_provider(provider_id: str, body: ProviderRowPatch) -> dict[str, Any]:
+    core = get_core()
+    sent = body.model_fields_set
+    fields = {name: getattr(body, name) for name in sent if name != "enabled"}
+    if not sent:
+        raise BadRequest("Nothing to update")
+    if fields:
+        await core.provider_rows.update(provider_id, fields)
+    if "enabled" in sent and body.enabled is not None:
+        await core.db.set_provider_enabled(provider_id, body.enabled)
+    if not fields:
+        # The switch alone: the answer every caller of it already reads.
+        return {"id": provider_id, "enabled": body.enabled}
+    # An address or a scope changed: read the list again from where it points now.
+    return await _provider_card(provider_id, await _sync_row(provider_id))
 
 
 @api_router.post("/registry/refresh")
@@ -1155,7 +1241,7 @@ async def api_registry_models(
         tier=tier,
         active_only=False,
     )
-    models = _narrowed(models, await core.router.grant())
+    models = _narrowed(models, await core.router.grant(), await core.router.fence())
     if state == "active":
         models = [m for m in models if m.is_active]
     elif state == "retired":
@@ -1245,7 +1331,7 @@ async def api_registry_tree(
     models = await core.db.list_registry_models(
         task=task, modality=modality, active_only=True
     )
-    models = _narrowed(models, await core.router.grant())
+    models = _narrowed(models, await core.router.grant(), await core.router.fence())
     enabled = await core.db.get_enabled_provider_ids()
 
     providers: dict[str, dict[str, Any]] = {}
@@ -1350,6 +1436,10 @@ class ModelPatch(BaseModel):
     # This model's own knobs, on top of the adapter's declared set. `[]` clears
     # it, for the same reason `input_map: {}` does.
     extra_params: list[str] | None = None
+    # A JSON object merged into the provider payload under whatever the caller
+    # sent, e.g. `{"chat_template_kwargs": {"enable_thinking": false}}`. `{}`
+    # clears it. Read by the `openai-compat` adapter.
+    default_params: dict[str, Any] | None = None
     # OpenRouter's `provider` routing object, e.g. `{"only": ["novita/fp8"]}`.
     # `{}` clears it back to OpenRouter's default spread across hosts.
     provider_routing: dict[str, Any] | None = None
@@ -1438,6 +1528,20 @@ async def api_patch_model(
             )
         cleaned = {k: str(v).strip() for k, v in body.input_map.items() if str(v).strip()}
         fields["input_map"] = json.dumps(cleaned, ensure_ascii=False)
+
+    if body.default_params is not None:
+        # The two keys every payload already carries are the row's and the
+        # caller's to set, never a default's: `model` here would address a
+        # different model than the row that was granted and priced.
+        reserved = sorted({"model", "messages", "prompt"} & set(body.default_params))
+        if reserved:
+            raise BadRequest(
+                "В параметрах по умолчанию нельзя задавать: " + ", ".join(reserved)
+            )
+        encoded = json.dumps(body.default_params, ensure_ascii=False)
+        if len(encoded) > 4000:
+            raise BadRequest("Параметры по умолчанию: не больше 4000 знаков JSON")
+        fields["default_params"] = encoded
 
     if body.price_schedule is not None:
         # Inside neither branch: the windows are not a price, so `revert_price`
@@ -1563,6 +1667,8 @@ class ProjectBody(BaseModel):
     expires_at: str | None = None      # YYYY-MM-DD; a trial ends on a date
     app_url: str | None = None
     app_name: str | None = None
+    # Its requests never leave the perimeter (ADR-0011).
+    perimeter_only: bool = False
 
 
 class ProjectPatch(BaseModel):
@@ -1574,6 +1680,7 @@ class ProjectPatch(BaseModel):
     expires_at: str | None = None
     app_url: str | None = None
     app_name: str | None = None
+    perimeter_only: bool | None = None
 
 
 class TokenBody(BaseModel):
@@ -1598,6 +1705,10 @@ async def _project_card(project_id: str) -> dict[str, Any]:
         "project": project.as_dict(),
         "tokens": await core.db.list_project_tokens(project_id),
         "models": await core.db.list_project_models(project_id),
+        # Providers a perimeter-only project is refused on. The card marks the
+        # granted models served from there, so the flag's effect is visible
+        # before a client meets it as a 403.
+        "outside_providers": sorted(await core.db.get_external_provider_ids()),
         # What its rows in the log ran on: the list a grant is filled from.
         "log_models": await core.db.project_log_pairs(project_id),
     }
@@ -1618,6 +1729,7 @@ async def api_create_project(body: ProjectBody) -> dict[str, Any]:
         expires_at=body.expires_at,
         app_url=body.app_url,
         app_name=body.app_name,
+        perimeter_only=body.perimeter_only,
     )
     return await _project_card(project.id)
 

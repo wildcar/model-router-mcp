@@ -15,15 +15,57 @@
         ничего не удаляется.</span>
     </div>
     <table id="providers"><thead><tr>
-      <th scope="col">Поставщик</th><th scope="col">Модальности</th>
+      <th scope="col">Поставщик</th><th scope="col">Периметр</th>
+      <th scope="col">Модальности</th>
       <th scope="col" class="num">Моделей</th>
       <th scope="col">Включён</th><th scope="col">Состояние</th>
       <th scope="col">Проба ключа</th>
       <th scope="col">Переменная</th><th scope="col">Прайс</th>
+      <th scope="col"></th>
     </tr></thead><tbody></tbody></table>
     {# The sync report stays put until the next action: it is the answer to
        "что изменилось", and a toast takes it away before it is read (§8.2). #}
     <div id="reports"></div>
+
+    {# A provider that is a row (ADR-0011): any server that speaks the OpenAI
+       API. The key is never typed here, only named. #}
+    <fieldset class="block" id="row-form">
+      <legend id="row-legend">Новое подключение</legend>
+      <div class="row">
+        <label>Идентификатор
+          <input id="row-id" placeholder="vllm-1" autocomplete="off">
+        </label>
+        <label class="grow">Название
+          <input id="row-name" placeholder="Сервер моделей в серверной" autocomplete="off">
+        </label>
+      </div>
+      <div class="row">
+        <label class="grow">Адрес API
+          <input id="row-url" placeholder="http://10.0.0.5:8000/v1" autocomplete="off">
+        </label>
+        <label>Периметр
+          <select id="row-perimeter">
+            <option value="internal">внутри</option>
+            <option value="external">снаружи</option>
+          </select>
+        </label>
+        <label>Каталог
+          <select id="row-scope">
+            <option value="">по периметру</option>
+            <option value="full">весь в реестр</option>
+            <option value="browse">по запросу</option>
+          </select>
+        </label>
+        <button id="row-save" type="button" class="primary">Добавить</button>
+        <button id="row-cancel" type="button" hidden>Отмена</button>
+      </div>
+      <div class="under">Подходит любой сервер с API в формате OpenAI: vLLM, Ollama
+        (адрес с <code>/v1</code> на конце), шлюз вроде BotHub. «Внутри» значит, что
+        запросы не покидают вашу сеть: проекту с отметкой «только внутри периметра»
+        доступны только такие подключения. Ключ сюда не вводится: роутер читает его
+        из переменной <code id="row-env">PROVIDER_&lt;ID&gt;_API_KEY</code> в
+        <code>.env</code> при запуске. Серверу внутри периметра ключ не обязателен.</div>
+    </fieldset>
   </section>
 </div>
 

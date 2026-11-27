@@ -15,6 +15,12 @@ const $ = (id) => document.getElementById(id);
 let caps = null;
 let summary = null;
 
+// The connection being edited in the form below the table, or null while the
+// form adds a new one.
+let editing = null;
+
+const PERIMETER_WORDS = { internal: 'внутри', external: 'снаружи' };
+
 const PROBE_WORDS = {
   ok: ['проверен', 'ok'],
   unauthorized: ['ключ отозван', 'err'],
@@ -82,7 +88,14 @@ async function load() {
   clear(body);
   for (const provider of caps.providers) {
     const tr = row([
-      { text: provider.id, className: 'mono' },
+      { text: provider.id, className: 'mono', title: provider.display_name || '' },
+      {
+        text: PERIMETER_WORDS[provider.perimeter] || provider.perimeter || '—',
+        className: provider.perimeter === 'internal' ? 'ok' : 'muted',
+        title: provider.perimeter === 'internal'
+          ? 'Запросы к нему не покидают вашу сеть'
+          : 'Запросы уходят за пределы вашей сети',
+      },
       (provider.tasks || provider.modalities).join(', ') || '—',
       { text: modelsBy[provider.id] ?? 0, className: 'num' },
     ]);
@@ -119,9 +132,112 @@ async function load() {
       priceCell.textContent = '—';
     }
     tr.appendChild(priceCell);
+
+    // Only a connection made here can be changed here: a built-in provider is
+    // described by the code and the settings.
+    const actions = el('td');
+    if (provider.editable) {
+      actions.appendChild(el('button', 'Изменить', {
+        className: 'small', onClick: () => startEdit(provider),
+      }));
+      actions.appendChild(document.createTextNode(' '));
+      actions.appendChild(el('button', 'Удалить', {
+        className: 'small', onClick: () => removeRow(provider),
+      }));
+    }
+    tr.appendChild(actions);
     body.appendChild(tr);
   }
 }
+
+// --- connections that are rows ------------------------------------------------
+function envName(id) {
+  const slug = id.trim().toUpperCase().replace(/[^A-Z0-9]/g, '_');
+  return slug ? `PROVIDER_${slug}_API_KEY` : 'PROVIDER_<ID>_API_KEY';
+}
+
+function resetForm() {
+  editing = null;
+  for (const id of ['row-id', 'row-name', 'row-url']) $(id).value = '';
+  $('row-id').readOnly = false;
+  $('row-perimeter').value = 'internal';
+  $('row-scope').value = '';
+  $('row-legend').textContent = 'Новое подключение';
+  $('row-save').textContent = 'Добавить';
+  $('row-cancel').hidden = true;
+  $('row-env').textContent = envName('');
+}
+
+function startEdit(provider) {
+  editing = provider.id;
+  $('row-id').value = provider.id;
+  $('row-id').readOnly = true;   // it is in the log and in the variable's name
+  $('row-name').value = provider.display_name || '';
+  $('row-url').value = provider.base_url || '';
+  $('row-perimeter').value = provider.perimeter || 'external';
+  $('row-scope').value = provider.catalog_scope || '';
+  $('row-legend').textContent = `Подключение ${provider.id}`;
+  $('row-save').textContent = 'Сохранить';
+  $('row-cancel').hidden = false;
+  $('row-env').textContent = envName(provider.id);
+  $('row-form').scrollIntoView({ block: 'nearest' });
+}
+
+function syncWords(sync) {
+  if (!sync) return '';
+  if (sync.skipped === 'not configured') return 'Ключа пока нет, список моделей не читался.';
+  if (sync.skipped) return `Список моделей прочитать не удалось: ${sync.skipped}.`;
+  if (sync.offered) return `Сервер отвечает, моделей в каталоге: ${sync.offered}. В реестр они добавляются по одной.`;
+  return `Сервер отвечает, моделей в реестре: ${sync.seen}.`;
+}
+
+async function saveRow() {
+  const body = {
+    display_name: $('row-name').value.trim(),
+    base_url: $('row-url').value.trim(),
+    perimeter: $('row-perimeter').value,
+  };
+  if ($('row-scope').value) body.catalog_scope = $('row-scope').value;
+  const id = $('row-id').value.trim();
+  if (!id || !body.display_name || !body.base_url) {
+    toast('Нужны идентификатор, название и адрес', true);
+    return;
+  }
+  try {
+    const card = editing
+      ? await api(`/registry/providers/${editing}`, { method: 'PATCH', body })
+      : await api('/registry/providers', { method: 'POST', body: { id, ...body } });
+    const lines = [editing ? `Подключение ${card.id} сохранено.` : `Подключение ${card.id} добавлено.`];
+    if (!card.configured) lines.push(`Не настроено: задайте ${card.env_var} в .env и перезапустите службу.`);
+    lines.push(syncWords(card.sync));
+    toast(lines.filter(Boolean).join(' '), !card.configured);
+    resetForm();
+    await load();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function removeRow(provider) {
+  const sure = window.confirm(
+    `Удалить подключение ${provider.id}? Вместе с ним уйдут его модели из реестра `
+    + 'и из выдачи проектов. Записи журнала останутся.');
+  if (!sure) return;
+  try {
+    await api(`/registry/providers/${provider.id}`, { method: 'DELETE' });
+    if (editing === provider.id) resetForm();
+    toast(`Подключение ${provider.id} удалено`);
+    await load();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+$('row-save').addEventListener('click', saveRow);
+$('row-cancel').addEventListener('click', resetForm);
+$('row-id').addEventListener('input', () => {
+  $('row-env').textContent = envName($('row-id').value);
+});
 
 function renderReports(reports) {
   const host = $('reports');

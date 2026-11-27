@@ -21,6 +21,7 @@ from router_mcp.adapters.base import ProviderAdapter
 from router_mcp.config import Settings
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import TASKS, Task, tasks_for
+from router_mcp.storage.database import ROW_ADAPTER
 from router_mcp.web import labels, public_blobs
 
 # The envelope shape the console is written against. The browser sends it back,
@@ -397,6 +398,12 @@ def build(
             "configured": p.id in adapters and adapters[p.id].is_configured(),
             "env_var": adapters[p.id].env_var if p.id in adapters else None,
             "pricing_url": p.pricing_url,
+            # Where requests to it go (ADR-0011), and the fields of a
+            # connection an operator made here and may edit.
+            "perimeter": p.perimeter,
+            "catalog_scope": p.catalog_scope,
+            "base_url": p.base_url,
+            "editable": p.adapter == ROW_ADAPTER,
             "tasks": sorted(
                 t.value for t in adapters[p.id].supported_tasks
             ) if p.id in adapters else [],
@@ -454,7 +461,14 @@ def narrowed(payload: dict[str, Any], providers: set[str]) -> dict[str, Any]:
     return {
         **payload,
         "providers": [
-            {k: v for k, v in row.items() if k not in ("env_var", "pricing_url", "warnings")}
+            {
+                k: v for k, v in row.items()
+                if k not in (
+                    "env_var", "pricing_url", "warnings",
+                    # An address inside the network is the installation's own.
+                    "base_url", "catalog_scope", "editable",
+                )
+            }
             for row in rows
         ],
         # `available` and `configured` as this project's providers make them:

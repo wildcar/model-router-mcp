@@ -44,6 +44,46 @@ class ServiceProviderRecord:
     base_url: str | None
     created_at: str
     pricing_url: str | None = None
+    # Where the provider lives (ADR-0011): `internal` is a server inside the
+    # network the installation's data must stay in, `external` is everything
+    # else. A perimeter-only project never reaches an external one.
+    perimeter: str = "external"
+    # `full` or `browse` (ADR-0008), for a provider that is a row: the adapter
+    # class cannot say it, one class serves a market and a single local server.
+    catalog_scope: str = "full"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "display_name": self.display_name,
+            "adapter": self.adapter,
+            "enabled": self.enabled,
+            "base_url": self.base_url,
+            "pricing_url": self.pricing_url,
+            "perimeter": self.perimeter,
+            "catalog_scope": self.catalog_scope,
+            "created_at": self.created_at,
+        }
+
+
+# The adapter key of a provider that exists as a row and nothing else: created
+# in the console, served by one `OpenAICompatAdapter` instance per row.
+ROW_ADAPTER = "openai-compat"
+PERIMETERS = ("internal", "external")
+
+
+def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
+    return ServiceProviderRecord(
+        id=r["id"],
+        display_name=r["display_name"],
+        adapter=r["adapter"],
+        enabled=bool(r["enabled"]),
+        base_url=r["base_url"],
+        created_at=r["created_at"],
+        pricing_url=r["pricing_url"],
+        perimeter=_col(r, "perimeter") or "external",
+        catalog_scope=_col(r, "catalog_scope") or "full",
+    )
 
 
 @dataclass(slots=True)
@@ -262,6 +302,7 @@ def _row_to_model(row: aiosqlite.Row) -> RegistryModel:
         revision=row["revision"],
         confirmed_at=_col(row, "confirmed_at"),
         input_map=_json_map(_col(row, "input_map")),
+        default_params=_json_object(_col(row, "default_params")),
         extra_params=tuple(
             part.strip()
             for part in str(_col(row, "extra_params") or "").split(",")
@@ -361,6 +402,10 @@ class Database(ProjectTables):
                     enabled BOOLEAN NOT NULL DEFAULT 1,
                     base_url TEXT,
                     pricing_url TEXT,
+                    -- internal | external: where requests to it go (ADR-0011).
+                    perimeter TEXT NOT NULL DEFAULT 'external',
+                    -- full | browse, for a row-defined provider (ADR-0008).
+                    catalog_scope TEXT NOT NULL DEFAULT 'full',
                     created_at DATETIME NOT NULL
                 );
 
@@ -416,6 +461,9 @@ class Database(ProjectTables):
                     -- JSON: attachment role -> this model's own input property.
                     -- Only a human can fill it in; empty means bind positionally.
                     input_map TEXT NOT NULL DEFAULT '{}',
+                    -- JSON object merged into the provider payload underneath
+                    -- whatever the caller sent. Human-only.
+                    default_params TEXT NOT NULL DEFAULT '{}',
                     -- Comma-joined parameter names this model accepts on top of
                     -- the adapter's declared set. An allowlist, never a
                     -- passthrough; also human-only.
@@ -545,8 +593,21 @@ class Database(ProjectTables):
     # covers fresh databases; deployed ones are patched here (SQLite has no
     # `ADD COLUMN IF NOT EXISTS`). Keep both lists in sync.
     _ADDED_COLUMNS: dict[str, dict[str, str]] = {
-        "service_providers": {"pricing_url": "TEXT"},
+        "service_providers": {
+            "pricing_url": "TEXT",
+            # Wave B of ADR-0011. Every row that existed is a hosted service,
+            # so `external` is the true default; bootstrap marks `local` as
+            # `internal` on the same start.
+            "perimeter": "TEXT NOT NULL DEFAULT 'external'",
+            "catalog_scope": "TEXT NOT NULL DEFAULT 'full'",
+        },
+        # Off on every existing project: none of them was restricted before the
+        # flag existed, and turning it on is an operator's decision.
+        "projects": {"perimeter_only": "BOOLEAN NOT NULL DEFAULT 0"},
         "registry_models": {
+            # Empty on every existing row: nothing was merged into their
+            # payloads before, and nothing is now.
+            "default_params": "TEXT NOT NULL DEFAULT '{}'",
             "last_seen_at": "DATETIME",
             "deprecated_at": "DATETIME",
             "replaced_by": "TEXT",
@@ -741,26 +802,126 @@ class Database(ProjectTables):
         base_url: str | None = None,
         enabled: bool = True,
         pricing_url: str | None = None,
+        perimeter: str = "external",
     ) -> None:
+        """Seed a provider this build ships. Everything but `enabled` is a fact
+        of the code, the perimeter included, so a restart rewrites it."""
         conn = await self._get_conn()
         async with self._write_lock:
             await conn.execute(
                 """
                 INSERT INTO service_providers
-                    (id, display_name, adapter, enabled, base_url, pricing_url, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, display_name, adapter, enabled, base_url, pricing_url,
+                     perimeter, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     display_name=excluded.display_name,
                     adapter=excluded.adapter,
                     base_url=excluded.base_url,
-                    pricing_url=excluded.pricing_url
+                    pricing_url=excluded.pricing_url,
+                    perimeter=excluded.perimeter
                 """,
                 (
                     provider_id, display_name, adapter, 1 if enabled else 0,
-                    base_url, pricing_url, _now(),
+                    base_url, pricing_url, perimeter, _now(),
                 ),
             )
             await conn.commit()
+
+    # --- providers that are rows (ADR-0011, `openai-compat`) -------------
+    async def get_service_provider(self, provider_id: str) -> ServiceProviderRecord | None:
+        row = await self._fetchone(
+            "SELECT * FROM service_providers WHERE id = ?", (provider_id,)
+        )
+        return _provider(row) if row is not None else None
+
+    async def create_provider_row(
+        self,
+        provider_id: str,
+        display_name: str,
+        base_url: str,
+        perimeter: str,
+        catalog_scope: str = "full",
+        enabled: bool = True,
+        pricing_url: str | None = None,
+    ) -> ServiceProviderRecord:
+        conn = await self._get_conn()
+        async with self._write_lock:
+            await conn.execute(
+                """
+                INSERT INTO service_providers
+                    (id, display_name, adapter, enabled, base_url, pricing_url,
+                     perimeter, catalog_scope, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    provider_id, display_name, ROW_ADAPTER, 1 if enabled else 0,
+                    base_url, pricing_url, perimeter, catalog_scope, _now(),
+                ),
+            )
+            await conn.commit()
+        record = await self.get_service_provider(provider_id)
+        assert record is not None
+        return record
+
+    _PATCHABLE_PROVIDER_COLUMNS = frozenset(
+        {"display_name", "base_url", "pricing_url", "perimeter", "catalog_scope"}
+    )
+
+    async def update_provider_row(
+        self, provider_id: str, fields: dict[str, Any]
+    ) -> ServiceProviderRecord | None:
+        """Edit a row-defined provider. A built-in one is described by the code
+        and rewritten on every start, so it is not editable here."""
+        unknown = set(fields) - self._PATCHABLE_PROVIDER_COLUMNS
+        if unknown:
+            raise ValueError(f"Not patchable: {sorted(unknown)}")
+        if fields:
+            assignments = ", ".join(f"{name} = ?" for name in fields)
+            conn = await self._get_conn()
+            async with self._write_lock:
+                await conn.execute(
+                    f"UPDATE service_providers SET {assignments} "
+                    "WHERE id = ? AND adapter = ?",
+                    (*fields.values(), provider_id, ROW_ADAPTER),
+                )
+                await conn.commit()
+        return await self.get_service_provider(provider_id)
+
+    async def delete_provider_row(self, provider_id: str) -> bool:
+        """Remove a row-defined provider with its registry rows and grants.
+
+        The log keeps its rows: they name the provider by id as text, and what
+        was spent through it stays true after the connection is gone.
+        """
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                "DELETE FROM service_providers WHERE id = ? AND adapter = ?",
+                (provider_id, ROW_ADAPTER),
+            )
+            removed = bool(cur.rowcount)
+            if removed:
+                # Explicit rather than left to ON DELETE CASCADE: the pragma is
+                # per connection, and grants have no foreign key at all.
+                await conn.execute(
+                    "DELETE FROM registry_models WHERE service_provider_id = ?",
+                    (provider_id,),
+                )
+                await conn.execute(
+                    "DELETE FROM project_models WHERE service_provider_id = ?",
+                    (provider_id,),
+                )
+            await conn.commit()
+        return removed
+
+    async def get_external_provider_ids(self) -> set[str]:
+        """Providers a perimeter-only project must not reach. Anything not
+        marked `internal` counts, so a row with a broken value fails closed."""
+        rows = await self._fetchall(
+            "SELECT id FROM service_providers WHERE perimeter IS NOT 'internal'"
+        )
+        return {r["id"] for r in rows}
 
     async def set_provider_enabled(self, provider_id: str, enabled: bool) -> None:
         conn = await self._get_conn()
@@ -773,18 +934,7 @@ class Database(ProjectTables):
 
     async def get_service_providers(self) -> list[ServiceProviderRecord]:
         rows = await self._fetchall("SELECT * FROM service_providers ORDER BY id")
-        return [
-            ServiceProviderRecord(
-                id=r["id"],
-                display_name=r["display_name"],
-                adapter=r["adapter"],
-                enabled=bool(r["enabled"]),
-                base_url=r["base_url"],
-                created_at=r["created_at"],
-                pricing_url=r["pricing_url"],
-            )
-            for r in rows
-        ]
+        return [_provider(r) for r in rows]
 
     async def get_enabled_provider_ids(self) -> set[str]:
         rows = await self._fetchall("SELECT id FROM service_providers WHERE enabled = 1")
@@ -823,6 +973,7 @@ class Database(ProjectTables):
         """
         row = _model_to_row(model)
         row["input_map"] = json.dumps(model.input_map, ensure_ascii=False)
+        row["default_params"] = json.dumps(model.default_params, ensure_ascii=False)
         row["extra_params"] = ",".join(model.extra_params)
         row["provider_routing"] = json.dumps(model.provider_routing, ensure_ascii=False)
         row["description"] = model.description
@@ -1024,6 +1175,10 @@ class Database(ProjectTables):
             # Same reason, for the input properties: the schema lists
             # `human_img` and `garm_img` and never says which is the garment.
             "input_map",
+            # And for what a model must be sent that no caller should have to
+            # know: a self-hosted Qwen answers with its reasoning in the text
+            # unless the request switches thinking off.
+            "default_params",
             # And for this model's own knobs: `scale` on an upscaler is real and
             # useful, and reaching it used to require editing the adapter.
             "extra_params",
@@ -1091,6 +1246,20 @@ class Database(ProjectTables):
             (model_id,),
         )
         return _row_to_model(row) if row is not None else None
+
+    async def get_registry_models_by_id(self, model_id: str) -> list[RegistryModel]:
+        """Every provider's row for one native id, live ones first.
+
+        One id can be served from two places — the same open model on a server
+        of ours and on a gateway — and a perimeter-only project must get the
+        inside one rather than a refusal for the outside one (ADR-0011).
+        """
+        rows = await self._fetchall(
+            "SELECT * FROM registry_models WHERE model_id = ? "
+            "ORDER BY is_active DESC, service_provider_id",
+            (model_id,),
+        )
+        return [_row_to_model(r) for r in rows]
 
     # --- subscriptions (amortization hook) ------------------------------
     async def create_subscription(

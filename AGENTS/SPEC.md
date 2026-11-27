@@ -93,7 +93,7 @@ on it; adapters never touch storage/mcp directly.
 41. ✅ The console signs in on its own page (`/login`, session cookie) instead of nginx's HTTP Basic dialog, which password managers filled unreliably; users stay in the same htpasswd file (`WEB_AUTH_HTPASSWD`). See «Console login».
 42. ✅ A project is the caller: a record with its own token(s), the model pairs granted to it and a contact address; every client call on `/mcp` and `/api/v1` carries the project's Bearer token, and the shared `AUTH_TOKEN` and the loopback exemption are gone. [ADR-0011, wave A]
 43. ✅ A project's grant bounds everything: a pinned pair, automatic selection, the fallback ladder and every list a project can read. [wave A]
-44. ⏳ Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one. [wave B]
+44. 🔧 Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one; a registry row may carry `default_params`. See «Providers as rows and the perimeter». Built and tested, checked live against an Ollama; a hosted gateway and a vLLM are still to be checked live, and a gateway's image-model schemas are not mapped. [wave B]
 45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
 46. ⏳ Limits in roubles: `cost_rub` on every log row, a monthly `limit_rub` per project, letters when a threshold is crossed. [wave D]
 47. ⏳ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. [wave E]
@@ -532,10 +532,102 @@ implemented; the rest of the section is marked planned.
 grant is filled for an application that called before projects existed. The
 console screen is «Проекты» (`/projects`).
 
-### Planned (44–49)
+### Providers as rows and the perimeter (44)
 
-- **Perimeter.** `service_providers.perimeter` is `internal` or `external`;
-  `projects.perimeter_only` removes external providers before selection.
+**A connection is a row.** `service_providers` rows with `adapter =
+'openai-compat'` are created, edited and deleted in the console; one
+`OpenAICompatAdapter` instance serves each, and a new or changed row answers
+the next request without a restart. The providers this build ships stay as they
+are: described by the code and the settings, only switched on and off.
+
+| Field | Meaning |
+|---|---|
+| `id` | slug `[a-z][a-z0-9-]{1,39}`, unique among all providers; fixed once created (it is in the log and in the key's name) |
+| `display_name` | shown in the console |
+| `base_url` | `http(s)://…`, the root that has `/chat/completions` under it (usually ends in `/v1`) |
+| `perimeter` | `internal` (a server inside the network the installation's data must stay in) or `external` |
+| `catalog_scope` | `full` (the model list is mirrored into the registry) or `browse` (asked on demand, ADR-0008); defaults to `full` for `internal`, `browse` for `external` |
+
+- **The key** is never stored and never sent to the console. The adapter reads
+  `PROVIDER_<ID>_API_KEY` (`vllm-1` → `PROVIDER_VLLM_1_API_KEY`) from the
+  process environment, then from `.env`, once per process: a key added later
+  needs a restart. These are the only undeclared keys `.env` may hold; any
+  other unknown key still stops the start.
+- **Configured** means an address, and a key unless the row is `internal`: a
+  self-hosted server commonly takes none. An `external` row without a key reads
+  «не настроен» and names its variable.
+- **Internal rows are called with `trust_env=False`**: a host may carry proxy
+  variables for other software, and a request to an inside server is never
+  handed to a proxy.
+- **Tasks**: `text-to-text`, `image-to-text` (pictures inline as data URIs, a
+  server is never handed a link), `text-to-image` (`POST /images/generations`),
+  `image-to-image` (`POST /images/edits`, multipart, `mask` by role).
+  Parameters: `temperature`, `max_tokens`, `top_p` for chat; `size`, `quality`,
+  `n` for images; a row's `extra_params` lets its own knobs through.
+- **Catalog** (`GET /models`): ids, `context_length` / `max_model_len` when
+  given, tasks from an OpenRouter-shaped `architecture` block when given, else
+  `text-to-text`. Rows of an `internal` provider are free as a fact (zero
+  rates, confirmed provenance), so they take part in automatic selection and
+  their runs are `computed` at zero. Rows of an `external` one carry no price
+  (`unknown`) until an operator types one.
+- **Cost of an `external` row.** When the answer carries `usage.cost` and the
+  row has no confirmed price, that sum is booked as `cost_usd` with
+  `cost_source = 'estimated'` and kept in `provider_cost_usd`: for a gateway it
+  is the upstream list price, not its own debit (ADR-0011). A row with a
+  confirmed price is priced from the registry and the provider's figure stays
+  beside it. Roubles and per-model factors are wave D.
+- **`default_params`** on a registry row: a JSON object merged into the payload
+  underneath whatever the caller sent (a caller's key replaces the row's key).
+  Human-only like `input_map`: a catalog sync never writes it. `model`,
+  `messages` and `prompt` are refused as keys; at most 4000 characters. Read by
+  `openai-compat` only. Two cases seen: a self-hosted Qwen behind vLLM needs
+  `{"chat_template_kwargs": {"enable_thinking": false}}`, and the same model
+  behind Ollama's `/v1` needs `{"reasoning_effort": "none"}` (its `think`
+  field is ignored on that path).
+
+**The perimeter.** Every provider row has a `perimeter`; of the built-in ones
+only `local` is `internal` (the CLI engines run here and send their prompt to
+their vendor, so they are `external`). A project with `perimeter_only`:
+
+- is refused with `outside_perimeter` (403, not retriable, `hint.kind =
+  "outside_perimeter"`) when it pins a pair served from an external provider,
+  whether or not the pair is in its grant, and before any fallback policy is
+  looked at;
+- gets the inside row when one id is served from both sides;
+- is routed among inside rows only when it names no model, and the fallback
+  ladder never steps outside; when every model it holds for the task (on the
+  provider it named, if it named one) is outside, the answer is
+  `outside_perimeter` rather than «no provider»;
+- does not see external rows in `list_models`, `/models`, `/registry/models`,
+  `/registry/tree`, `/capabilities`, or in the `models` of `get_project`; the
+  dry run lists inside rows only and names the reason.
+
+The built-in `console` project cannot be made `perimeter_only`. A value of
+`perimeter` other than `internal` counts as outside, so a broken row fails
+closed.
+
+| Endpoint (operator only) | Does |
+|---|---|
+| `GET /registry/providers` | every provider with `perimeter`, `catalog_scope`, `editable` |
+| `POST /registry/providers` | create `{id, display_name, base_url, perimeter, catalog_scope?, pricing_url?}`; answers the card with `env_var`, `configured` and `sync`, the report of one catalog read |
+| `PATCH /registry/providers/{id}` | `enabled` for any provider; the row fields for an `openai-compat` one only (400 for a built-in); a field change rebuilds the adapter and reads the catalog again |
+| `DELETE /registry/providers/{id}` | an `openai-compat` row with its registry rows and grants; the log keeps its rows |
+| `POST /projects`, `PATCH /projects/{id}` | accept `perimeter_only` |
+| `GET /projects/{id}` | also `outside_providers`, so the card marks granted models the flag puts out of reach |
+| `PATCH /registry/models/{provider}/{model}` | accepts `default_params` (`{}` clears) |
+
+Console: «Подключения» has the «Периметр» column and the «Новое подключение»
+form (it names the key's variable as the id is typed); «Проекты» has the «только
+внутри периметра» flag on the creation form and on the card; a model card of
+such a connection has «Параметры по умолчанию».
+
+Not built in this wave: mapping a gateway's image-model schemas
+(`GET /images/models`) to parameters the way Replicate's are, embeddings and
+reranking (owner, 2026-11-28: not routed for now), and everything listed
+below.
+
+### Planned (45–49)
+
 - **Limit.** `projects.limit_rub` per calendar month over
   `request_logs.cost_rub`, checked before the provider is called; a request
   in flight may overshoot. Thresholds (default 80 and 100 per cent) send one
@@ -547,7 +639,7 @@ console screen is «Проекты» (`/projects`).
   `get_request`, `reply_request` as MCP tools and under `/api/v1/project`.
   The operator's actions: approve, approve with edits, reject, reply.
 
-Error codes, in the existing envelope. The first four are live; the rest
+Error codes, in the existing envelope. The first five are live; the rest
 arrive with their waves.
 
 | Code | Status | Raised when |
@@ -556,7 +648,7 @@ arrive with their waves.
 | `project_suspended` | 403 | the project is suspended, closed or past `expires_at` |
 | `operator_only` | 403 | a project token on an administrative endpoint |
 | `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project"}` (wave E adds `request_change`) |
-| `outside_perimeter` | 403 | a `perimeter_only` project pinned an external provider |
+| `outside_perimeter` | 403 | a `perimeter_only` project pinned a pair served from an external provider, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, see: "get_project"}` |
 | `limit_exceeded` | 402 | the month's `limit_rub` is spent; not retriable; `hint` has limit, spent, period end |
 | `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`; retriable, `retry_after_s` |
 
@@ -1272,6 +1364,7 @@ router_mcp/
   logging_config.py
   domain/              modality, messages, errors, progress (pure types and
                        the ContextVar sink work in flight reports through)
+  providers.py         ProviderRows: adapters of providers that are rows (44)
   adapters/            base (ABC + RetryClientMixin), _subprocess (CLI helper),
                        openrouter, replicate, deepseek, claude_api, codex_oauth, deepgram,
                        elevenlabs, yandex (SpeechKit TTS v3), codex_cli, claude_cli,

@@ -38,6 +38,9 @@ class Caller:
     operator: bool = False
     # The grant is the whole registry. Only the console project has it.
     all_models: bool = False
+    # The project's requests stay inside the perimeter: a provider marked
+    # `external` is refused, granted or not (ADR-0011).
+    perimeter_only: bool = False
     # What the router tells a provider that asks who the application is
     # (OpenRouter's HTTP-Referer / X-Title). Fields of the project record, not
     # of the request: the request-level ones are accepted and ignored.

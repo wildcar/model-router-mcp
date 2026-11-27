@@ -207,6 +207,11 @@ class RouterResponse:
     # run went against a subscription and no money moved. Notional money must
     # never be added to real money in a total (§7.3).
     cost_is_notional: bool = False
+    # The provider named a sum that is not what it charges: a gateway's
+    # `usage.cost` is the upstream list price, and its own debit is in another
+    # unit (BotHub, ADR-0011). Booked so the spend is visible, and labelled
+    # `estimated` so nobody reconciles an invoice against it.
+    cost_is_estimate: bool = False
 
     @property
     def modality(self) -> Modality:

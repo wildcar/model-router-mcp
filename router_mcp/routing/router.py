@@ -36,6 +36,7 @@ from router_mcp.blobs.store import BlobStore
 from router_mcp.domain.caller import Caller, current_caller
 from router_mcp.domain.errors import (
     ModelNotAllowed,
+    OutsidePerimeter,
     ModelRetired,
     ModelUnavailable,
     NotConfigured,
@@ -153,6 +154,23 @@ def _granted(model: RegistryModel, grant: Grant) -> bool:
     return grant is None or (model.service_provider_id, model.model_id) in grant
 
 
+# The providers a caller must not reach: every `external` one, for a project
+# marked perimeter-only; empty for everybody else. Kept apart from the grant
+# because it is a different promise — the grant says which models a project
+# was given, the fence says where its data may travel — and a granted pair on
+# the wrong side of it is refused under its own name (ADR-0011).
+Fence = frozenset[str]
+NO_FENCE: Fence = frozenset()
+
+
+def _inside(model: RegistryModel, fence: Fence) -> bool:
+    return model.service_provider_id not in fence
+
+
+def _usable(model: RegistryModel, grant: Grant, fence: Fence) -> bool:
+    return _granted(model, grant) and _inside(model, fence)
+
+
 # Failures that mean "this model cannot serve the request" — the only ones a
 # fallback policy retries. A refusal, a malformed prompt or a truncated answer
 # would fail the same way on any model, so those are left to the caller.
@@ -256,16 +274,21 @@ class ModelRouter:
         # Read once per plan. Everything below — the pinned pair, the scan, the
         # ladder — is bounded by it, so no branch can step outside (ADR-0011).
         grant = await self.grant()
+        fence = await self.fence()
         attempts: list[Attempt] = []
         reference: RegistryModel | None = None
         first_reason: str | None = None
 
         if request.model_id:
-            model, allowed = await self._pinned(request.model_id, grant)
+            model, allowed = await self._pinned(request.model_id, grant, fence)
             if not allowed:
                 # Before the fallback policy is even looked at: a model the
                 # project was not given is not a dead model to step around.
                 raise self._not_allowed(request.model_id)
+            if model is not None and not _inside(model, fence):
+                # Likewise before the policy: stepping to a neighbour would
+                # hide that the request was about to leave the perimeter.
+                raise self._outside(model.model_id, model.service_provider_id)
             reference = model
             if model is not None and not model.supports(request.task):
                 # A task mismatch is a caller mistake, not a dead model:
@@ -285,15 +308,23 @@ class ModelRouter:
                 first_reason = problem.reason
         else:
             model = await self._pick_by_hints(
-                request, enabled, grant, allow_sync=allow_sync
+                request, enabled, grant, fence, allow_sync=allow_sync
             )
             if model is None:
-                if grant is not None and not await self._grant_covers(request, grant):
+                held, inside = await self._grant_covers(request, grant, fence)
+                if grant is not None and not held:
                     # Not an outage: nothing this project holds can do the
                     # task (on the provider it named), and only the operator
                     # can change that.
                     raise self._not_allowed(
                         None, task=request.task.value, provider=request.provider_hint
+                    )
+                if held and not inside:
+                    # It holds models for the task, and every one of them is
+                    # outside. Saying «нет поставщика» would send the reader
+                    # looking for an outage.
+                    raise self._outside(
+                        None, request.provider_hint, task=request.task.value
                     )
                 raise RouterError(
                     f"No configured provider available for task {request.task.value}"
@@ -306,7 +337,8 @@ class ModelRouter:
             if request.model_id:
                 exclude.add(request.model_id)
             for sub in await self._substitutes(
-                request, reference, policy, exclude, grant, allow_sync=allow_sync
+                request, reference, policy, exclude, grant, fence,
+                allow_sync=allow_sync,
             ):
                 attempts.append(
                     Attempt(
@@ -356,19 +388,40 @@ class ModelRouter:
             return None
         return frozenset(await self._db.get_granted_pairs(caller.project_id))
 
+    async def fence(self, caller: Caller | None = None) -> Fence:
+        """The providers the current caller must not reach; empty for most.
+
+        Public for the reason `grant` is: the lists a project reads are
+        narrowed by the same set that bounds its requests.
+        """
+        caller = caller or current_caller()
+        if caller is None or not caller.perimeter_only:
+            return NO_FENCE
+        return frozenset(await self._db.get_external_provider_ids())
+
     async def _pinned(
-        self, model_id: str, grant: Grant
+        self, model_id: str, grant: Grant, fence: Fence = NO_FENCE
     ) -> tuple[RegistryModel | None, bool]:
         """The row a pinned id means for this caller, and whether it may be used.
 
         An id can be served by two providers. The registry's own lookup takes
         the first; a project holding the other pair must get the one it was
-        granted, not a refusal for the one it was not.
+        granted, not a refusal for the one it was not. The same goes for the
+        perimeter: with the id on a server of ours and on a gateway, a
+        perimeter-only project gets the inside row. A row returned from here
+        may still be outside — then no inside one exists, and the caller of
+        this method refuses it as `outside_perimeter`.
         """
         model = await self._db.get_registry_model_by_id(model_id, active_only=False)
         if grant is None:
-            return model, True
-        if model is not None and _granted(model, grant):
+            if model is None or _inside(model, fence):
+                return model, True
+            twins = [
+                r for r in await self._db.get_registry_models_by_id(model_id)
+                if _inside(r, fence)
+            ]
+            return (twins or [model])[0], True
+        if model is not None and _usable(model, grant, fence):
             return model, True
         providers = sorted(p for p, m in grant if m == model_id)
         if not providers:
@@ -376,10 +429,11 @@ class ModelRouter:
         rows = [await self._db.get_registry_model(p, model_id) for p in providers]
         # Granted, whether or not the registry still has a row: with none the
         # answer is `unknown_model`, with only retired ones `model_retired`,
-        # both accurate. A live row wins over a retired one, in provider order.
-        live = [r for r in rows if r is not None and r.is_active]
+        # both accurate. A live row wins over a retired one, in provider order;
+        # an inside row wins over an outside one before either.
         known = [r for r in rows if r is not None]
-        return (live or known or [None])[0], True
+        known.sort(key=lambda r: (not _inside(r, fence), not r.is_active))
+        return (known or [None])[0], True
 
     @staticmethod
     def _not_allowed(
@@ -399,20 +453,49 @@ class ModelRouter:
             hint={"kind": "not_granted", "project": project, "see": "get_project"},
         )
 
-    async def _grant_covers(self, request: RouterRequest, grant: Grant) -> bool:
+    @staticmethod
+    def _outside(
+        model_id: str | None, provider: str | None, *, task: str | None = None
+    ) -> OutsidePerimeter:
+        caller = current_caller()
+        project = caller.project_id if caller else None
+        if model_id:
+            what = (
+                f"Model {model_id!r} is served by {provider!r}, outside the "
+                f"perimeter project {project!r} is confined to"
+            )
+        else:
+            where = f" on provider {provider!r}" if provider else ""
+            what = (
+                f"Project {project!r} is confined to the perimeter and every "
+                f"model it holds for task {task}{where} is outside it"
+            )
+        return OutsidePerimeter(
+            f"{what}; ask the operator",
+            provider=provider,
+            model_id=model_id,
+            hint={"kind": "outside_perimeter", "project": project, "see": "get_project"},
+        )
+
+    async def _grant_covers(
+        self, request: RouterRequest, grant: Grant, fence: Fence = NO_FENCE
+    ) -> tuple[bool, bool]:
         """Whether any granted row can do this task, on the provider the
-        request named if it named one. A `run_cli` call from a project that
-        holds no CLI engine lands here: the hint is the engine."""
+        request named if it named one — and whether any of those is inside the
+        caller's perimeter. A `run_cli` call from a project that holds no CLI
+        engine lands here: the hint is the engine."""
         pool = await self._registry.get_models(
             task=request.task.value, provider=request.provider_hint, allow_sync=False
         )
-        return any(_granted(m, grant) for m in pool)
+        held = [m for m in pool if _granted(m, grant)]
+        return bool(held), any(_inside(m, fence) for m in held)
 
     async def _pick_by_hints(
         self,
         request: RouterRequest,
         enabled: set[str],
         grant: Grant = None,
+        fence: Fence = NO_FENCE,
         *,
         allow_sync: bool = True,
     ) -> RegistryModel | None:
@@ -429,7 +512,7 @@ class ModelRouter:
                 model = await self._db.get_registry_model_by_id(default_id)
                 if (
                     model is not None
-                    and _granted(model, grant)
+                    and _usable(model, grant, fence)
                     and request.task in model.tasks
                     and self._problem_with(model, default_id, enabled) is None
                 ):
@@ -443,7 +526,7 @@ class ModelRouter:
         )
         candidates = [
             m for m in candidates
-            if m.service_provider_id in enabled and _granted(m, grant)
+            if m.service_provider_id in enabled and _usable(m, grant, fence)
         ]
         candidates.sort(key=self._candidate_sort_key(request))
         for model in candidates:
@@ -456,7 +539,7 @@ class ModelRouter:
             model = await self._db.get_registry_model_by_id(default_id)
             if (
                 model is not None
-                and _granted(model, grant)
+                and _usable(model, grant, fence)
                 and self._problem_with(model, default_id, enabled) is None
             ):
                 return model
@@ -524,6 +607,7 @@ class ModelRouter:
         policy: FallbackPolicy,
         exclude: set[str],
         grant: Grant = None,
+        fence: Fence = NO_FENCE,
         *,
         allow_sync: bool = True,
     ) -> list[Candidate]:
@@ -553,10 +637,11 @@ class ModelRouter:
         for model in pool:
             if model.model_id in exclude:
                 continue
-            if not _granted(model, grant):
+            if not _usable(model, grant, fence):
                 # Not a rejected candidate — not a candidate. A fallback that
                 # leaves the grant is the leak the grant exists to prevent, and
-                # the dry run must not list rows the project cannot see.
+                # the dry run must not list rows the project cannot see. A
+                # fallback that leaves the perimeter is the same leak, of data.
                 continue
             price = model.priced_at(now).ladder_price(group)
             adapter = self._adapters.get(model.service_provider_id)
@@ -607,6 +692,7 @@ class ModelRouter:
         policy: FallbackPolicy,
         exclude: set[str],
         grant: Grant = None,
+        fence: Fence = NO_FENCE,
         *,
         allow_sync: bool = True,
     ) -> list[RegistryModel]:
@@ -614,7 +700,7 @@ class ModelRouter:
         if policy.max_steps <= 0:
             return []
         ladder = await self._ladder(
-            request, reference, policy, exclude, grant, allow_sync=allow_sync
+            request, reference, policy, exclude, grant, fence, allow_sync=allow_sync
         )
         chosen = [c.model for c in ladder if c.verdict == "eligible"]
         return chosen[: policy.max_steps]
@@ -672,15 +758,22 @@ class ModelRouter:
         policy = request.fallback or FallbackPolicy()
         enabled = await self._db.get_enabled_provider_ids()
         grant = await self.grant()
+        fence = await self.fence()
 
         requested: RegistryModel | None = None
         problem: _Problem | None = None
         if request.model_id:
-            requested, allowed = await self._pinned(request.model_id, grant)
+            requested, allowed = await self._pinned(request.model_id, grant, fence)
             if not allowed:
                 problem = _Problem(
                     f"модель {request.model_id!r} не выдана проекту",
                     self._not_allowed(request.model_id),
+                )
+            elif requested is not None and not _inside(requested, fence):
+                problem = _Problem(
+                    f"модель {request.model_id!r} у поставщика за периметром, "
+                    "проекту туда нельзя",
+                    self._outside(requested.model_id, requested.service_provider_id),
                 )
             elif requested is not None and not requested.supports(request.task):
                 problem = _Problem(
@@ -703,7 +796,7 @@ class ModelRouter:
 
         exclude = {request.model_id} if request.model_id else set()
         ladder = await self._ladder(
-            request, requested, policy, exclude, grant, allow_sync=False
+            request, requested, policy, exclude, grant, fence, allow_sync=False
         )
 
         will_call = attempts[0].model if attempts else None
@@ -712,7 +805,7 @@ class ModelRouter:
             for m in await self._registry.get_models(
                 task=request.task.value, allow_sync=False
             )
-            if _granted(m, grant)
+            if _usable(m, grant, fence)
         )
         return {
             "task": request.task.value,
@@ -1071,6 +1164,7 @@ class ModelRouter:
             subscription=subscription,
             notional=response.cost_is_notional,
             at=started_at,
+            estimated=response.cost_is_estimate,
         )
         step("cost", "cost computed", cost_usd=cost.cost_usd, cost_source=cost.cost_source)
         if cost.price_factor != 1.0:

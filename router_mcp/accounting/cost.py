@@ -85,6 +85,7 @@ def compute_cost(
     subscription: SubscriptionRecord | None = None,
     notional: bool = False,
     at: datetime | None = None,
+    estimated: bool = False,
 ) -> CostResult:
     """Price one finished request.
 
@@ -97,6 +98,14 @@ def compute_cost(
     # the work would have cost; that number is real information and fake money,
     # so it is labelled and kept out of the real total.
     if override_usd is not None:
+        if estimated:
+            # The provider's number, but not its charge: the upstream list
+            # price a gateway passes along. Same footing as a sum computed
+            # from a price nobody confirmed.
+            return CostResult(
+                float(override_usd), "estimated", model.pricing_mode,
+                [_term("total", "оценка по данным поставщика", 1, float(override_usd))],
+            )
         source = "provider_notional" if notional else "provider"
         return CostResult(
             float(override_usd), source, model.pricing_mode,
@@ -147,7 +156,12 @@ def compute_cost(
     # A price with no confirmed origin yields a number that only looks precise,
     # and so does a cache rate we had to guess at.
     guessed_cache = any(t.get("assumed") for t in terms)
-    source = "computed" if model.price_is_verified and not guessed_cache else "estimated"
+    # A row that is free as a fact stays `computed` whatever was guessed: a
+    # cache rate assumed on top of zero is zero. Without this a server inside
+    # the perimeter that reports cached tokens (Ollama does) booked every run
+    # as an estimate of nothing.
+    exact = model.price_is_verified and (not guessed_cache or model.is_free)
+    source = "computed" if exact else "estimated"
     return CostResult(float(total), source, "per_request", terms, factor, label)
 
 

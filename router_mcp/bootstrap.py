@@ -33,6 +33,7 @@ from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.notify.service import Notifier, build_notifier
 from router_mcp.projects import ProjectService
+from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
 from router_mcp.routing.router import ModelRouter
@@ -57,6 +58,10 @@ class ProviderSpec:
     # services). Inserted only when the row does not exist yet: a restart must
     # never resurrect a model the provider has retired.
     seed_models: list[RegistryModel] = field(default_factory=list)
+    # Where requests to it go (ADR-0011). Everything this build ships is a
+    # hosted service except the models it computes itself; the CLI engines run
+    # here but send their prompt to their vendor, so they are outside too.
+    perimeter: str = "external"
 
 
 @dataclass(slots=True)
@@ -70,6 +75,9 @@ class AppCore:
     # Who may call and what they were granted (ADR-0011). The gate asks it
     # whose token arrived; «Проекты» administers through it.
     projects: ProjectService | None = None
+    # Providers created in the console (`openai-compat` rows). It adds to and
+    # replaces entries of `adapters` while the service runs.
+    provider_rows: ProviderRows | None = None
     # Runs this process has in flight. Assigned right after construction,
     # because the registry needs the assembled core to dispatch through.
     runs: "RunRegistry | None" = None
@@ -388,6 +396,7 @@ def _build_adapters(settings: Settings) -> list[ProviderSpec]:
             display_name="Локальные модели",
             adapter_key="local",
             base_url=None,
+            perimeter="internal",
             adapter=LocalAdapter(
                 models_dir=settings.local_models_dir,
                 max_concurrency=settings.local_max_concurrency,
@@ -465,9 +474,17 @@ async def build_core(settings: Settings) -> AppCore:
             base_url=spec.base_url,
             enabled=spec.adapter.is_configured(),
             pricing_url=spec.pricing_url,
+            perimeter=spec.perimeter,
         )
         for seed in spec.seed_models:
             await db.seed_registry_model(seed)
+
+    # Providers that are rows: one generic adapter per stored row, into the
+    # same dictionary, before anything reads it.
+    provider_rows = ProviderRows(settings, db, adapters, load_blob=blobs.load)
+    loaded = await provider_rows.load()
+    if loaded:
+        logger.info("Provider rows loaded: %d", loaded)
 
     registry = RegistryService(
         db=db,
@@ -478,6 +495,7 @@ async def build_core(settings: Settings) -> AppCore:
     # leading text model) gets the registry now that there is one.
     for adapter in adapters.values():
         adapter.bind_registry(registry)
+    provider_rows.bind_registry(registry)
     # Best-effort initial catalog sync (skips providers without keys/catalogs).
     try:
         await registry.sync_all(force=True)
@@ -519,6 +537,7 @@ async def build_core(settings: Settings) -> AppCore:
         router=router,
         adapters=adapters,
         projects=ProjectService(db),
+        provider_rows=provider_rows,
         notifier=notifier,
     )
     core.runs = RunRegistry(

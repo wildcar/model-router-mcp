@@ -7,14 +7,26 @@ ort_bot/config.py). Every field carries an explicit UPPER_CASE alias so the
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ENV_PATH = BASE_DIR / ".env"
 DATA_DIR = BASE_DIR / "data"
+
+# The one family of settings that cannot be declared as fields: a provider that
+# is a row in the database (ADR-0011, `openai-compat`) names its key by its own
+# id, and the ids are typed in the console.
+PROVIDER_KEY_RE = re.compile(r"^PROVIDER_[A-Z0-9_]+_API_KEY$")
+
+
+def provider_key_env(provider_id: str) -> str:
+    """`bothub` -> `PROVIDER_BOTHUB_API_KEY`, `vllm-1` -> `PROVIDER_VLLM_1_API_KEY`."""
+    return "PROVIDER_" + re.sub(r"[^A-Z0-9]", "_", provider_id.upper()) + "_API_KEY"
 
 
 class Settings(BaseSettings):
@@ -286,9 +298,42 @@ class Settings(BaseSettings):
     default_stt_model: str | None = Field(default=None, alias="DEFAULT_STT_MODEL")
     default_tts_model: str | None = Field(default=None, alias="DEFAULT_TTS_MODEL")
 
+    # `extra="allow"` only so that `PROVIDER_<ID>_API_KEY` lines survive the
+    # load; the validator below refuses every other unknown key, exactly as the
+    # default `forbid` did. A typo in `.env` still stops the start.
     model_config = SettingsConfigDict(
-        env_file=str(ENV_PATH), env_file_encoding="utf-8", case_sensitive=False
+        env_file=str(ENV_PATH), env_file_encoding="utf-8", case_sensitive=False,
+        extra="allow",
     )
+
+    @model_validator(mode="after")
+    def _only_provider_keys_are_extra(self) -> "Settings":
+        unknown = sorted(
+            key for key in (self.model_extra or {})
+            if not PROVIDER_KEY_RE.match(str(key).upper())
+        )
+        if unknown:
+            raise ValueError(
+                "Unknown setting(s): " + ", ".join(k.upper() for k in unknown)
+                + ". The only undeclared keys accepted are PROVIDER_<ID>_API_KEY."
+            )
+        return self
+
+    def provider_api_key(self, provider_id: str) -> str | None:
+        """The key of a provider row, by the row's id; None when there is none.
+
+        Read from the process environment first (systemd `EnvironmentFile`, a
+        launchd plist), then from the `.env` this object was loaded from. Read
+        once per process like every other secret here: a key added later needs
+        a restart, a server that takes no key needs nothing.
+        """
+        name = provider_key_env(provider_id)
+        value = os.environ.get(name)
+        if not value:
+            extra = self.model_extra or {}
+            value = extra.get(name.lower()) or extra.get(name)
+        value = (value or "").strip()
+        return value or None
 
     def allowed_cwd_roots(self) -> list[str]:
         return [p.strip() for p in self.cli_allowed_cwd_roots.split(",") if p.strip()]

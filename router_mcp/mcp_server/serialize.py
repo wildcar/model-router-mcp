@@ -61,6 +61,8 @@ def model_to_dict(m: RegistryModel) -> dict[str, Any]:
         # Which of this model's input properties each attachment role binds to.
         # Empty means positional binding, which is every single-image model.
         "input_map": dict(m.input_map),
+        # What the router adds to every request to this model on its own.
+        "default_params": dict(m.default_params),
         # Knobs this model accepts beyond the adapter's declared set.
         "extra_params": list(m.extra_params),
         # OpenRouter hosts this model is pinned to; empty means the default spread.

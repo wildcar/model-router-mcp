@@ -87,6 +87,7 @@ class ProjectService:
             name=project.name,
             operator=False,
             all_models=project.all_models,
+            perimeter_only=project.perimeter_only,
             app_url=project.app_url,
             app_name=project.app_name,
         )
@@ -99,6 +100,11 @@ class ProjectService:
         is said in a word rather than listed.
         """
         project = await self.get(caller.project_id)
+        # A perimeter-only project is shown what it can reach. A granted pair
+        # outside would only be an invitation to a refusal.
+        outside = (
+            await self._db.get_external_provider_ids() if project.perimeter_only else set()
+        )
         return {
             "id": project.id,
             "name": project.name,
@@ -107,6 +113,7 @@ class ProjectService:
             "app_url": project.app_url,
             "app_name": project.app_name,
             "all_models": project.all_models,
+            "perimeter_only": project.perimeter_only,
             "models": [
                 {
                     "provider": m["service_provider_id"],
@@ -117,6 +124,7 @@ class ProjectService:
                     "is_active": m["is_active"],
                 }
                 for m in await self._db.list_project_models(project.id)
+                if m["service_provider_id"] not in outside
             ],
         }
 
@@ -188,6 +196,8 @@ class ProjectService:
                 out[key] = value
             elif key == "name":
                 out[key] = str(value or "").strip()
+            elif key == "perimeter_only":
+                out[key] = 1 if value else 0
             else:
                 out[key] = _clean(value)
         return out

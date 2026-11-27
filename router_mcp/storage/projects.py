@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS projects (
     status TEXT NOT NULL DEFAULT 'active',
     -- The grant is the whole registry. The console project only.
     all_models BOOLEAN NOT NULL DEFAULT 0,
+    -- The project's requests never leave the perimeter: a provider marked
+    -- `external` is refused with `outside_perimeter`, granted or not.
+    perimeter_only BOOLEAN NOT NULL DEFAULT 0,
     -- A trial ends on a date; NULL means never.
     expires_at DATETIME,
     -- What a provider is told when it asks who the application is.
@@ -80,6 +83,7 @@ class ProjectRecord:
     created_at: str
     contact_email: str | None = None
     all_models: bool = False
+    perimeter_only: bool = False
     expires_at: str | None = None
     app_url: str | None = None
     app_name: str | None = None
@@ -104,6 +108,7 @@ class ProjectRecord:
             "status": self.status,
             "contact_email": self.contact_email,
             "all_models": self.all_models,
+            "perimeter_only": self.perimeter_only,
             "expires_at": self.expires_at,
             "app_url": self.app_url,
             "app_name": self.app_name,
@@ -122,6 +127,7 @@ def _project(row) -> ProjectRecord:
         created_at=row["created_at"],
         contact_email=row["contact_email"],
         all_models=bool(row["all_models"]),
+        perimeter_only=bool(row["perimeter_only"]),
         expires_at=row["expires_at"],
         app_url=row["app_url"],
         app_name=row["app_name"],
@@ -131,7 +137,10 @@ def _project(row) -> ProjectRecord:
 _TOKEN_COLUMNS = "id, project_id, prefix, label, created_at, last_used_at, revoked_at"
 
 _PATCHABLE_PROJECT_COLUMNS = frozenset(
-    {"name", "contact_email", "status", "expires_at", "app_url", "app_name"}
+    {
+        "name", "contact_email", "status", "expires_at", "app_url", "app_name",
+        "perimeter_only",
+    }
 )
 
 
@@ -161,15 +170,20 @@ class ProjectTables:
         expires_at: str | None = None,
         app_url: str | None = None,
         app_name: str | None = None,
+        perimeter_only: bool = False,
     ) -> ProjectRecord | None:
         """Insert a project. None when the id is taken."""
         conn = await self._get_conn()
         async with self._write_lock:
             cur = await conn.execute(
                 "INSERT OR IGNORE INTO projects "
-                "(id, name, contact_email, status, all_models, expires_at, app_url, "
-                " app_name, created_at) VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?)",
-                (project_id, name, contact_email, expires_at, app_url, app_name, _now()),
+                "(id, name, contact_email, status, all_models, perimeter_only, "
+                " expires_at, app_url, app_name, created_at) "
+                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?)",
+                (
+                    project_id, name, contact_email, 1 if perimeter_only else 0,
+                    expires_at, app_url, app_name, _now(),
+                ),
             )
             await conn.commit()
             if cur.rowcount == 0:

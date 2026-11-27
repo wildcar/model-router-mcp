@@ -4,6 +4,19 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-11-28 · волна B из ADR-0011: поставщики строками, периметр, `default_params` (в `main` не отправлено)
+- What: адаптер `openai-compat` (чат, каталог, картинки) по экземпляру на строку; `ProviderRows` собирает и пересобирает адаптеры без перезапуска; колонки `perimeter`, `catalog_scope`, `perimeter_only`, `default_params`; отказ `outside_perimeter` в `ModelRouter` и суженные списки; `PROVIDER_<ID>_API_KEY` больше не роняет запуск; форма подключения, колонка периметра, флажок проекта и поле параметров в консоли; 26 новых тестов, всего 655.
+- Why: волна B по `docs/wave-b-plan.md`; на второй установке основные модели локальные и BotHub. Решения владельца: стоимость BotHub до волны D пишется в долларах как оценка, эмбеддинги и переранжирование пока не нужны.
+- Files: router_mcp/adapters/openai_compat.py, router_mcp/providers.py, router_mcp/routing/router.py, router_mcp/storage/database.py, router_mcp/storage/projects.py, router_mcp/config.py, router_mcp/web/api.py, router_mcp/web/static/js/pages/, tests/test_openai_compat.py, AGENTS/SPEC.md, docs/adr/0011-projects-tokens-limits.md
+- Next: коммит и push; обновить службу на второй установке, завести строки, проверить вживую шлюз и vLLM; схемы картинок BotHub.
+- Fixes-on-the-fly: бесплатная строка с кэшированными токенами в `usage` писалась как `estimated` (нашлось на Ollama), теперь `computed`.
+
+## 2026-11-28 · вторая установка работает как служба; две правки под macOS
+- What: `mcp>=1.2.0,<2` в `pyproject.toml` (свежая установка брала 2.x и не стартовала: `No module named 'mcp.server.fastmcp'`); `deploy/fetch-models.sh` сам сравнивает хеш, потому что `sha256sum --check --status` есть только в GNU. Служба на второй установке запущена под launchd за nginx хоста; её шаблоны и порядок установки лежат в закрытом репозитории администрирования того хоста, не здесь.
+- Why: пользователь попросил развернуть роутер на новой машине; оба дефекта всплыли при первой установке на macOS.
+- Files: pyproject.toml, deploy/fetch-models.sh, AGENTS/ENV.md, AGENTS/STATE.md
+- Next: волна B по `docs/wave-b-plan.md`; служба из волны C уже стоит, в C остаётся только то, что имеет смысл держать в этом репозитории.
+
 ## 2026-11-27 · план волны B для сессии на новой установке
 - What: заметка `docs/wave-b-plan.md`: состав волны, порядок, что отложено до D и F, восемь мест, где легко ошибиться.
 - Why: волну B пользователь продолжит в другой сессии, на сервере с локальными моделями и BotHub; памяти этой сессии там нет.

@@ -231,6 +231,13 @@ class RegistryModel:
     # half the time. Empty means "bind attachments positionally", which is what
     # every single-image model wants and what the router did before roles.
     input_map: dict[str, str] = field(default_factory=dict)
+    # A JSON object merged into the provider payload *underneath* whatever the
+    # caller sent, e.g. `{"chat_template_kwargs": {"enable_thinking": false}}`
+    # for a self-hosted Qwen that otherwise writes its reasoning into the
+    # answer. `extra_params` cannot say this: it is an allowlist of names a
+    # caller may send, not a value the row supplies. Human-only like
+    # `input_map`; read by the `openai-compat` adapter (ADR-0011).
+    default_params: dict[str, Any] = field(default_factory=dict)
     # Parameter names this model accepts on top of the adapter's declared set,
     # e.g. `("scale",)` for an upscaler or `("category",)` for a try-on model.
     # An allowlist, per model, written by a human: adding an upscaler used to

@@ -165,6 +165,22 @@ function recordBlock(project) {
   }
   block.appendChild(second);
 
+  // Where the project's data may travel. Not for the built-in project: the
+  // console is the operator.
+  const perimeter = el('input');
+  perimeter.type = 'checkbox';
+  perimeter.checked = Boolean(project.perimeter_only);
+  if (!builtIn) {
+    const fence = el('label', undefined, { className: 'row' });
+    fence.appendChild(perimeter);
+    fence.appendChild(document.createTextNode(' только внутри периметра'));
+    block.appendChild(fence);
+    block.appendChild(el('div',
+      'Запросы проекта не покидают вашу сеть. Подключение с отметкой «снаружи» '
+      + 'ему недоступно, даже если модель выдана: роутер ответит outside_perimeter.',
+      { className: 'under' }));
+  }
+
   if (!builtIn) {
     const third = el('div', undefined, { className: 'row fields' });
     third.appendChild(field('Сайт приложения', appUrl,
@@ -185,6 +201,7 @@ function recordBlock(project) {
           app_url: appUrl.value || null,
           app_name: appName.value || null,
           expires_at: expires.value || null,
+          perimeter_only: perimeter.checked,
         });
       }
       change(
@@ -337,11 +354,17 @@ function modelsBlock(project) {
     table.appendChild(el('thead', undefined, { children: [head] }));
     const body = el('tbody');
     for (const model of card.models) {
+      // Granted and out of reach: the flag wins, and the row has to say so
+      // before a client learns it from a 403.
+      const fenced = project.perimeter_only
+        && (card.outside_providers || []).includes(model.service_provider_id);
       const tr = row([
         { text: model.service_provider_id, className: 'mono' },
         { text: model.model_id, className: 'mono trunc', title: model.display_name || '' },
         { text: (model.tasks || []).join(', ') || '—', className: 'muted' },
-        modelState(model),
+        fenced
+          ? { text: 'за периметром, проекту недоступна', className: 'warn' }
+          : modelState(model),
       ]);
       const action = el('td');
       action.appendChild(el('button', 'Убрать', {
@@ -554,6 +577,7 @@ $('create').addEventListener('click', async () => {
     id: $('new-id').value.trim(),
     name: $('new-name').value.trim(),
     contact_email: $('new-email').value.trim() || null,
+    perimeter_only: $('new-perimeter').checked,
   };
   if (!body.id || !body.name) {
     toast('Нужны идентификатор и название', true);
@@ -564,6 +588,7 @@ $('create').addEventListener('click', async () => {
     issued = null;
     search = '';
     for (const id of ['new-id', 'new-name', 'new-email']) $(id).value = '';
+    $('new-perimeter').checked = false;
     writeParams({ ...readParams(), project: card.project.id });
     await load();
     renderCard();

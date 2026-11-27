@@ -402,6 +402,52 @@ design had missed. All of it is fixed in the same commit except the last item:
   after the cut-over it is how an incomplete grant gets noticed;
   `NOTIFY_MUTE_CODES` silences it when it stops being news.
 
+### Wave B as built (2026-11-28)
+
+Where the code settled something this document left open, or went a step
+aside from it:
+
+- **Keys in `.env`.** `Settings` takes `extra="allow"` and a validator refuses
+  every undeclared key that is not `PROVIDER_<ID>_API_KEY`: the strictness is
+  what it was, with one family let through. A key is read once per process,
+  from the environment and then from the file. A row created in the console
+  answers at once when its key was already there or it needs none; a new key
+  needs a restart, like every other secret.
+- **One adapter dictionary.** `ProviderRows` (`router_mcp/providers.py`) owns
+  the entries of row-defined providers in the same dictionary the router, the
+  registry and the console read, and replaces an entry in place. The registry
+  used to copy the dictionary; it now keeps the one it is given.
+- **`catalog_scope` became a column** next to `perimeter`. The adapter class
+  cannot say it: one class serves a market and a single server.
+- **«Configured» without a key is true only inside.** Derived from the
+  perimeter rather than from one more column.
+- **The perimeter is a second set beside the grant**, not a property of it:
+  `ModelRouter.fence()` returns the external provider ids for a
+  `perimeter_only` caller and every place that asks «is this pair granted»
+  asks «and is it inside» with it. Kept apart because the refusal has its own
+  name and its own fix.
+- **A gateway's `usage.cost` is `estimated`, never `provider`** (owner,
+  2026-11-28), and only when the row has no confirmed price. `compute_cost`
+  gained the flag; `RouterResponse.cost_is_estimate` carries it.
+- **Thinking is switched off differently per server.** vLLM takes
+  `chat_template_kwargs: {"enable_thinking": false}`. Ollama's `/v1` ignores
+  `think: false` and takes `reasoning_effort: "none"`: measured on a 9B Qwen,
+  203 completion tokens and 11 s with thinking, 4 tokens and under half a
+  second without. Both live in the row's `default_params`.
+- **A free row stays `computed` when the server reports cached tokens.**
+  Ollama does; the guessed cache rate on top of zero made every run of an
+  inside model read as an estimate of nothing.
+- **Not done:** the live check against a hosted gateway and a vLLM (the first
+  needs its key on the installation, the second its address); BotHub's
+  `GET /images/models` schemas are not mapped, so its image models take the
+  common `size` / `quality` / `n` and whatever a row's `extra_params` allows;
+  embeddings and reranking stay out (owner: the local service uses them
+  directly, the router is asked for chat only).
+- **Section 8 went a step aside.** The second installation's LaunchDaemon,
+  nginx server and install script were written into that host's private admin
+  repository, not into `deploy/macos/` here: they name the host. What is
+  generic (the pinned `mcp<2`, a hash check without GNU options) is here.
+
 ## Consequences
 
 - Every call is attributable to a record that can be granted, limited and

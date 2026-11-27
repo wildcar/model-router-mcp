@@ -118,7 +118,10 @@ class RegistryService:
         ttl_seconds: int = 1800,
     ) -> None:
         self._db = db
-        self._adapters = dict(adapters or {})
+        # The dictionary itself when one is handed over, not a copy: a provider
+        # created in the console (`ProviderRows`) is added to it while the
+        # service runs, and the sync must see it without a restart.
+        self._adapters = adapters if isinstance(adapters, dict) else dict(adapters or {})
         self._ttl_seconds = ttl_seconds
         self._expires_at = 0.0
         self._lock = asyncio.Lock()
