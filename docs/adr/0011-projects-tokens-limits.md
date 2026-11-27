@@ -437,12 +437,25 @@ aside from it:
 - **A free row stays `computed` when the server reports cached tokens.**
   Ollama does; the guessed cache rate on top of zero made every run of an
   inside model read as an estimate of nothing.
-- **Not done:** the live check against a hosted gateway and a vLLM (the first
-  needs its key on the installation, the second its address); BotHub's
-  `GET /images/models` schemas are not mapped, so its image models take the
-  common `size` / `quality` / `n` and whatever a row's `extra_params` allows;
-  embeddings and reranking stay out (owner: the local service uses them
-  directly, the router is asked for chat only).
+- **Checked on the second installation (2026-11-28), as a service:** two
+  BotHub models answered and were booked `estimated` with the gateway's own
+  figure beside; an Ollama model answered, free and `computed`; a
+  `perimeter_only` project holding one model on each side got
+  `outside_perimeter` on the gateway, an answer from inside both pinned and
+  unpinned, and saw only its inside row over REST and MCP. The refusal
+  reached the operator by mail.
+- **A mirrored catalog was the wrong default for an Ollama.** Its list holds
+  embedding and OCR models as plain ids; each became a free chat row, and the
+  dry run sent an unpinned chat to the embedding model (first by id among the
+  free ones). Retiring the row does not hold under `full`: the sync follows
+  the server. The connection was switched to `browse` and the row retired;
+  the default for `internal` stays `full` (right for a vLLM serving one
+  model), and the form now says when to choose the other.
+- **Not done:** the live check against a vLLM (needs its address on the
+  installation); BotHub's `GET /images/models` schemas are not mapped, so its
+  image models take the common `size` / `quality` / `n` and whatever a row's
+  `extra_params` allows; embeddings and reranking stay out (owner: the local
+  service uses them directly, the router is asked for chat only).
 - **Section 8 went a step aside.** The second installation's LaunchDaemon,
   nginx server and install script were written into that host's private admin
   repository, not into `deploy/macos/` here: they name the host. What is

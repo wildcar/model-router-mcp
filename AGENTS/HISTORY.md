@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-11-28 · волна B на службе второй установки: живая проверка
+- What: служба обновлена до `205d7fe`; вживую ответили две модели BotHub (`estimated`) и модель Ollama, проект с `perimeter_only` получил `outside_perimeter` на BotHub и ответ изнутри по REST и MCP, письмо об отказе дошло; в форму подключения добавлены правило идентификатора и совет про каталог «по запросу».
+- Why: шаг 7 плана волны; при проверке запрос без модели по пробному плану уходил на модель эмбеддингов из списка Ollama.
+- Files: router_mcp/web/templates/connections.html, AGENTS/SPEC.md, AGENTS/STATE.md, docs/adr/0011-projects-tokens-limits.md, docs/wave-b-plan.md
+- Next: push; живой запрос в vLLM; решить, держится ли снятие строки оператором при каталоге `full`.
+
 ## 2026-11-28 · волна B из ADR-0011: поставщики строками, периметр, `default_params` (в `main` не отправлено)
 - What: адаптер `openai-compat` (чат, каталог, картинки) по экземпляру на строку; `ProviderRows` собирает и пересобирает адаптеры без перезапуска; колонки `perimeter`, `catalog_scope`, `perimeter_only`, `default_params`; отказ `outside_perimeter` в `ModelRouter` и суженные списки; `PROVIDER_<ID>_API_KEY` больше не роняет запуск; форма подключения, колонка периметра, флажок проекта и поле параметров в консоли; 26 новых тестов, всего 655.
 - Why: волна B по `docs/wave-b-plan.md`; на второй установке основные модели локальные и BotHub. Решения владельца: стоимость BotHub до волны D пишется в долларах как оценка, эмбеддинги и переранжирование пока не нужны.

@@ -93,7 +93,7 @@ on it; adapters never touch storage/mcp directly.
 41. ✅ The console signs in on its own page (`/login`, session cookie) instead of nginx's HTTP Basic dialog, which password managers filled unreliably; users stay in the same htpasswd file (`WEB_AUTH_HTPASSWD`). See «Console login».
 42. ✅ A project is the caller: a record with its own token(s), the model pairs granted to it and a contact address; every client call on `/mcp` and `/api/v1` carries the project's Bearer token, and the shared `AUTH_TOKEN` and the loopback exemption are gone. [ADR-0011, wave A]
 43. ✅ A project's grant bounds everything: a pinned pair, automatic selection, the fallback ladder and every list a project can read. [wave A]
-44. 🔧 Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one; a registry row may carry `default_params`. See «Providers as rows and the perimeter». Built and tested, checked live against an Ollama; a hosted gateway and a vLLM are still to be checked live, and a gateway's image-model schemas are not mapped. [wave B]
+44. ✅ Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one; a registry row may carry `default_params`. See «Providers as rows and the perimeter». Checked live against an Ollama and a hosted gateway (BotHub); a vLLM is still to be checked live, and a gateway's image-model schemas are not mapped. [wave B]
 45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
 46. ⏳ Limits in roubles: `cost_rub` on every log row, a monthly `limit_rub` per project, letters when a threshold is crossed. [wave D]
 47. ⏳ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. [wave E]
@@ -570,6 +570,13 @@ are: described by the code and the settings, only switched on and off.
   rates, confirmed provenance), so they take part in automatic selection and
   their runs are `computed` at zero. Rows of an `external` one carry no price
   (`unknown`) until an operator types one.
+- **A mirrored catalog follows the server.** With `full`, a row an operator
+  retired comes back on the next sync if the server still lists it. A server
+  that keeps embedding or OCR models beside chat ones (an Ollama) lists them
+  all as plain ids, and each becomes a free `text-to-text` row: an unpinned
+  chat was routed to an embedding model on the first installation that had
+  one. Such a connection takes `browse`, where a retired row stays retired;
+  the form says so.
 - **Cost of an `external` row.** When the answer carries `usage.cost` and the
   row has no confirmed price, that sum is booked as `cost_usd` with
   `cost_source = 'estimated'` and kept in `provider_cost_usd`: for a gateway it
