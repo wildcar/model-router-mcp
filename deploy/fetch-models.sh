@@ -34,7 +34,15 @@ mkdir -p "${MODELS_DIR}"
 
 check() {  # check <path> <sha256>  -> 0 if the file is there and matches
   [[ -f "$1" ]] || return 1
-  echo "$2  $1" | sha256sum --check --status
+  # Compare the digest ourselves: `sha256sum --check --status` is GNU-only, the
+  # macOS tool of the same name rejects both options.
+  local actual
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$1")"
+  else
+    actual="$(shasum -a 256 "$1")"
+  fi
+  [[ "${actual%% *}" == "$2" ]]
 }
 
 status=0

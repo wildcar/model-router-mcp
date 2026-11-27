@@ -5,7 +5,7 @@ description = "MCP server that routes requests to AI models across providers and
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.2.0",
+    "mcp>=1.2.0,<2",  # 2.x renamed FastMCP to MCPServer; the code is written for 1.x
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
     "httpx>=0.27",

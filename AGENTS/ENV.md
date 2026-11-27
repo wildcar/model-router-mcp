@@ -12,6 +12,14 @@ Update whenever a new tool, credential, or host-specific quirk is learned.
   `127.0.0.1:8088`, behind nginx + TLS on a subdomain. Config at
   `/opt/model-router-mcp/.env`; data/logs under `/opt/model-router-mcp/{data,logs}`.
 
+- **Second installation (since 2026-11-28)**: a macOS host in a corporate
+  network. No systemd and no passwordless sudo there: a LaunchDaemon runs a
+  separate service copy of this repository on the loopback, behind the host's
+  nginx. Its addresses, names, templates and runbook are kept in that host's
+  private admin repository and never in this one (this repository is public).
+  Everything below about `/opt`, `modelrouter` and systemd describes the Linux
+  host only.
+
 ## Tools
 
 - Python 3.11+ (3.12 on host). `pip install -e ".[dev,anthropic]"` in a venv.
