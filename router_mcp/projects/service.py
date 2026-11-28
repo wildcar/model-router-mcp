@@ -120,7 +120,7 @@ class ProjectService:
                     "model_id": m["model_id"],
                     "display_name": m["display_name"],
                     "tasks": m["tasks"],
-                    # False: retired by its provider. None: no such row any more.
+                    # False: retired, by its provider or by hand. None: no such row any more.
                     "is_active": m["is_active"],
                 }
                 for m in await self._db.list_project_models(project.id)

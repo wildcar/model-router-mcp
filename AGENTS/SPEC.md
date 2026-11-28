@@ -283,7 +283,8 @@ Contract for requirement 34. Reasoning and rejected alternatives:
 - `POST /api/v1/registry/catalog/{provider}/adopt` — writes named rows from the
   provider's own answer. An adopted row is unconfirmed until something answers.
 - `POST /api/v1/registry/catalog/{provider}/prune?dry_run=` — retires active rows
-  that nothing confirmed. Kept: confirmed, `source` of `manual`/`seed`, a price a
+  that nothing confirmed (as the operator: `retired_by = 'operator'`, so a
+  mirrored catalog does not bring them back either). Kept: confirmed, `source` of `manual`/`seed`, a price a
   human vouched for, or a model_id the log mentions at all. Rows *already*
   retired that none of those four reasons protects are deleted outright
   (reported as `deleted`): «не удаляем — на строку ссылаются» is vacuous for a
@@ -570,13 +571,22 @@ are: described by the code and the settings, only switched on and off.
   rates, confirmed provenance), so they take part in automatic selection and
   their runs are `computed` at zero. Rows of an `external` one carry no price
   (`unknown`) until an operator types one.
-- **A mirrored catalog follows the server.** With `full`, a row an operator
-  retired comes back on the next sync if the server still lists it. A server
-  that keeps embedding or OCR models beside chat ones (an Ollama) lists them
-  all as plain ids, and each becomes a free `text-to-text` row: an unpinned
-  chat was routed to an embedding model on the first installation that had
-  one. Such a connection takes `browse`, where a retired row stays retired;
-  the form says so.
+- **A mirrored catalog lists everything the server holds.** A server that
+  keeps embedding or OCR models beside chat ones (an Ollama) lists them all as
+  plain ids, and with `full` each becomes a free `text-to-text` row: an
+  unpinned chat was routed to an embedding model on the first installation
+  that had one. The operator retires such rows, and the retirement holds (next
+  item); `browse` is the other way, where nothing is stored until adopted. The
+  form says so.
+- **An operator's retirement holds in every scope.** «Снять с учёта» in the
+  console and the sweep of unconfirmed rows write `retired_by = 'operator'`,
+  and no catalog sync re-activates such a row, whether or not the server lists
+  it (`SyncReport.kept_retired` counts them). The ways back are the
+  operator's: «Вернуть в реестр» on the «снятые» filter (`bulk` action
+  `restore`, which clears the mark) and adoption from the provider's answer.
+  A row the catalog itself lost (`retired_by` empty) still comes back when the
+  catalog lists it again. Until 2026-11-28 a mirrored catalog revived a row
+  retired by hand at the next sync.
 - **Cost of an `external` row.** When the answer carries `usage.cost` and the
   row has no confirmed price, that sum is booked as `cost_usd` with
   `cost_source = 'estimated'` and kept in `provider_cost_usd`: for a gateway it

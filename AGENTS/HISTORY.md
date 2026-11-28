@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-11-28 · строка, снятая оператором, остаётся снятой
+- What: «Снять с учёта» и чистка неподтверждённых строк пишут `retired_by = 'operator'`; синхронизация такую строку не возвращает ни при `full`, ни при `browse` (`SyncReport.kept_retired`). В консоли кнопка «Вернуть в реестр» для снятых строк, снятую строку можно заново взять из ответа поставщика, в отчёте синхронизации и в состоянии строки видно «снята вручную».
+- Why: решение владельца. При зеркальном каталоге снятая модель эмбеддингов возвращалась в пул чата при следующей синхронизации, а постоянной кнопки возврата не было вовсе (только «отменить» на 8 секунд).
+- Files: router_mcp/registry/service.py, router_mcp/storage/database.py, router_mcp/web/api.py, router_mcp/web/static/js/pages/models.js, router_mcp/web/static/js/pages/connections.js, router_mcp/web/templates/models.html, router_mcp/web/templates/connections.html, tests/test_registry_sync.py, tests/test_openai_compat.py, AGENTS/SPEC.md
+- Next: открыть страницу «Модели» в браузере и проверить обе кнопки; волна D.
+
 ## 2026-11-28 · почтовый канал проверяет сертификат сервера
 - What: `EmailChannel` передаёт в `starttls()` контекст `ssl.create_default_context()`: сертификат и имя сервера проверяются до отправки пароля. Частный удостоверяющий центр задаётся через `SSL_CERT_FILE`.
 - Why: `smtplib` без контекста не проверяет ни сертификат, ни имя, и пароль ящика мог уйти тому, кто ответит вместо почтового сервера. Замечено при настройке почты на второй установке.

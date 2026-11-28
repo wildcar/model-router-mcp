@@ -1002,11 +1002,13 @@ class Database(ProjectTables):
         """Mark a model as gone from its provider's catalog (never delete it:
         request logs and cost history point at the row).
 
-        `retired_by` names the writer when it is not the catalog sync — today
-        only "backend", the provider refusing an id it still lists. That one
-        overwrites both the date and the author: the hold `_sync_one` applies is
-        counted from the refusal, not from an older retirement the catalog may
-        already have undone once.
+        `retired_by` names the writer when it is not the catalog sync:
+        "backend", the provider refusing an id it still lists, or "operator", a
+        person taking the row out by hand. Either overwrites both the date and
+        the author: the hold `_sync_one` applies to a refusal is counted from
+        the refusal, not from an older retirement the catalog may already have
+        undone once, and an operator's retirement holds until the operator
+        undoes it.
         """
         stamp = _now()
         conn = await self._get_conn()
@@ -1082,9 +1084,10 @@ class Database(ProjectTables):
         """Undo a deprecation — the other half of the "few seconds to take it
         back" the console offers after a mass action.
 
-        Only clears the flags a deprecation sets. If the provider really has
-        retired the model, the next sync will deprecate it again, which is the
-        correct outcome: the registry follows the provider, not the button.
+        Clears the flags a deprecation sets, the author's mark with them: the
+        row is the catalog's again. If the provider really has retired the
+        model, the next sync will deprecate it again, which is the correct
+        outcome: the registry follows the provider, not the button.
         """
         conn = await self._get_conn()
         async with self._write_lock:

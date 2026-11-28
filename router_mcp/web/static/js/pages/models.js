@@ -109,6 +109,13 @@ function stateCell(model) {
         ? `Последняя сверка: ${model.last_seen_at}` : '',
     });
   }
+  if (model.retired_by === 'operator') {
+    return el('td', 'снята вручную', {
+      className: 'warn',
+      title: `Снята оператором${model.deprecated_at ? ` ${model.deprecated_at}` : ''}. `
+        + 'Синхронизация каталога её не вернёт, вернуть можно кнопкой «Вернуть в реестр».',
+    });
+  }
   return el('td', 'снята', {
     className: 'warn',
     title: model.deprecated_at
@@ -121,9 +128,24 @@ function key(model) {
   return `${model.service_provider}\u0000${model.model_id}`;
 }
 
+// What the selection holds decides which of the two buttons makes sense: only
+// retired rows can be brought back, only active ones can be taken out.
+function selectedByState() {
+  const retired = [];
+  const active = [];
+  for (const model of rows) {
+    const picked = selection.get(key(model));
+    if (picked) (model.is_active ? active : retired).push(picked);
+  }
+  return { retired, active };
+}
+
 function renderBulkBar() {
   $('bulk-bar').hidden = selection.size === 0;
   $('bulk-count').textContent = `выделено ${selection.size}`;
+  const { retired, active } = selectedByState();
+  $('bulk-deprecate').hidden = active.length === 0;
+  $('bulk-restore').hidden = retired.length === 0;
 }
 
 function render() {
@@ -193,12 +215,15 @@ async function load() {
 // The confirmation lists what it is about to touch, and the action stays
 // reversible for a few seconds afterwards.
 async function bulkDeprecate() {
-  const models = [...selection.values()];
+  const models = selectedByState().active;
+  if (!models.length) return;
   const names = models.slice(0, 10).map((m) => `${m.service_provider_id} · ${m.model_id}`);
   const more = models.length > names.length ? `\n…и ещё ${models.length - names.length}` : '';
   if (!window.confirm(
     `Снять с учёта ${models.length} моделей?\n\n${names.join('\n')}${more}\n\n`
-    + 'Строки не удаляются: журнал и история стоимости на них ссылаются.')) {
+    + 'Строки не удаляются: журнал и история стоимости на них ссылаются. '
+    + 'Синхронизация каталога их не вернёт: вернуть можно здесь же, '
+    + 'фильтр «снятые», кнопка «Вернуть в реестр».')) {
     return;
   }
   await api('/registry/models/bulk', {
@@ -208,6 +233,18 @@ async function bulkDeprecate() {
   selection.clear();
   await load();
   showUndo(`Снято с учёта: ${models.length}`);
+}
+
+// The lasting way back for a row taken out by hand: no catalog sync returns it.
+async function bulkRestore() {
+  const models = selectedByState().retired;
+  if (!models.length) return;
+  await api('/registry/models/bulk', {
+    method: 'POST', body: { action: 'restore', models },
+  });
+  selection.clear();
+  await load();
+  toast(`Возвращено: ${models.length}`);
 }
 
 function showUndo(text) {
@@ -604,7 +641,7 @@ function renderOffer(answer) {
   for (const item of answer.items) {
     const tr = el('tr');
     const pick = el('td');
-    if (!item.known) {
+    if (!item.known || !item.active) {
       const box = el('input');
       box.type = 'checkbox';
       box.addEventListener('change', () => {
@@ -847,6 +884,8 @@ $('select-all').addEventListener('change', (event) => {
 $('bulk-clear').addEventListener('click', () => { selection.clear(); render(); });
 $('bulk-deprecate').addEventListener('click',
   () => bulkDeprecate().catch((e) => toast(e.message, true)));
+$('bulk-restore').addEventListener('click',
+  () => bulkRestore().catch((e) => toast(e.message, true)));
 $('undo-action').addEventListener('click', async () => {
   if (!lastBulk) return;
   try {

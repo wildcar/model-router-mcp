@@ -42,6 +42,7 @@ from router_mcp.domain.task import (
 )
 from router_mcp.mcp_server.serialize import model_to_dict
 from router_mcp.registry.models import PriceSchedule, RegistryModel
+from router_mcp.registry.service import RETIRED_BY_OPERATOR
 from router_mcp.storage.database import ROW_ADAPTER
 from router_mcp.runtime import get_core
 from router_mcp.web import capabilities, health, mcp_summary, public_blobs, retention, thumbs
@@ -1289,10 +1290,14 @@ async def api_bulk_models(body: BulkModelsBody) -> dict[str, Any]:
             raise BadRequest("Each entry needs service_provider_id and model_id")
         if body.action == "deprecate":
             # Deprecate, never delete: logs and cost history point at the row.
-            await core.db.deprecate_registry_model(provider, model_id)
+            # Marked as the operator's, so no catalog sync brings it back.
+            await core.db.deprecate_registry_model(
+                provider, model_id, retired_by=RETIRED_BY_OPERATOR
+            )
         elif body.action == "restore":
-            # The undo behind the "отменить" window. If the provider really did
-            # retire the model, the next sync deprecates it again — the registry
+            # «Вернуть в реестр» and the undo behind the "отменить" window. The
+            # operator's mark goes with it; if the provider really did retire
+            # the model, the next sync deprecates it again — the registry
             # follows the provider, not the button.
             await core.db.restore_registry_model(provider, model_id)
         else:

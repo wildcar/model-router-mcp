@@ -605,6 +605,29 @@ def test_default_params_are_typed_on_the_row_and_reach_the_server(client, rows):
     assert kept["default_params"] == {"chat_template_kwargs": {"enable_thinking": False}}
 
 
+def test_a_model_retired_by_hand_stays_retired_in_a_mirrored_catalog(client, rows):
+    """An inside server is mirrored, and it lists every model it holds. The
+    one an operator took out (embeddings beside chat) used to come back at the
+    next sync."""
+    pair = [{"service_provider_id": "wb-inside", "model_id": "wb-other"}]
+
+    def row():
+        listed = client.get("/api/v1/registry/models", params={"provider": "wb-inside"}).json()
+        return next(m for m in listed["items"] if m["model_id"] == "wb-other")
+
+    retired = client.post("/api/v1/registry/models/bulk", json={"action": "deprecate", "models": pair})
+    assert retired.status_code == 200, retired.text
+    synced = client.post("/api/v1/registry/refresh", params={"provider": "wb-inside"}).json()
+    assert synced["providers"][0]["kept_retired"] == 1
+    assert row()["is_active"] is False and row()["retired_by"] == "operator"
+
+    # The way back is the operator's own, and after it the row is the catalog's again.
+    client.post("/api/v1/registry/models/bulk", json={"action": "restore", "models": pair})
+    synced = client.post("/api/v1/registry/refresh", params={"provider": "wb-inside"}).json()
+    assert synced["providers"][0]["kept_retired"] == 0
+    assert row()["is_active"] is True and row()["retired_by"] is None
+
+
 def test_a_gateway_row_waits_for_its_key_and_is_browsed_not_mirrored(client, rows):
     made = client.post("/api/v1/registry/providers", json={
         "id": "wb-gateway", "display_name": "Шлюз",

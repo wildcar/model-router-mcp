@@ -69,6 +69,16 @@ def _held_by_backend(model: RegistryModel, now: datetime) -> bool:
     return (now - since).total_seconds() < BACKEND_RETIREMENT_HOLD_SECONDS
 
 
+# The mark of a row an operator took out by hand: the bulk action of the console
+# or the sweep of unconfirmed rows. No catalog brings such a row back, whatever
+# its scope: the operator's "not this one" is a decision, the catalog's "it is
+# listed" is an inventory. The ways back are the operator's own: «восстановить»
+# and adoption. (Before 2026-11-28 a mirrored catalog revived such a row at the
+# next sync, and an embeddings model retired from the chat pool came back within
+# the hour.)
+RETIRED_BY_OPERATOR = "operator"
+
+
 @dataclass(slots=True)
 class SyncReport:
     """What one provider sync did, for the API and the logs."""
@@ -85,6 +95,8 @@ class SyncReport:
     # Rows the catalog lists that stayed retired anyway, because a request on
     # them was refused by the backend less than a day ago (ADR-0010).
     held: int = 0
+    # Rows the catalog lists that an operator retired by hand: left retired.
+    kept_retired: int = 0
     skipped: str | None = None  # why nothing happened, when nothing happened
 
     def as_dict(self) -> dict:
@@ -198,19 +210,25 @@ class RegistryService:
                 # row stays retired until the hold runs out.
                 report.held += 1
                 continue
+            if (
+                old is not None
+                and not old.is_active
+                and old.retired_by == RETIRED_BY_OPERATOR
+            ):
+                report.kept_retired += 1
+                continue
             if browse_only and (old is None or not old.is_active):
                 # A browsed catalog is not an inventory: mirroring it filled the
                 # registry with hundreds of ids nobody addressed, and every one of
                 # them joined the automatic-selection pool. The list stays
                 # available through `browse_provider`.
                 #
-                # Retired rows are skipped too, and that is the difference between
-                # the scopes in one line. A full catalog re-activates a row the
-                # provider lists again — the registry follows the provider. In a
-                # browse catalog the provider lists everything always, so "listed
-                # upstream" says nothing; what retired the row was the operator's
-                # sweep, and the first sync after it must not quietly undo it.
-                # The way back is `adopt_models`, which is explicit.
+                # Retired rows are skipped too, whoever retired them. A full
+                # catalog re-activates a row that went missing upstream and is
+                # listed again — the registry follows the provider. In a browse
+                # catalog the provider lists everything always, so "listed
+                # upstream" says nothing, and the way back is `adopt_models`,
+                # which is explicit.
                 report.offered += 1
                 continue
             await self._db.upsert_registry_model(self._merge(old, fresh, stamp))
@@ -368,7 +386,9 @@ class RegistryService:
                 report.retired.append(model.model_id)
         if not dry_run:
             for model_id in report.retired:
-                await self._db.deprecate_registry_model(provider_id, model_id)
+                await self._db.deprecate_registry_model(
+                    provider_id, model_id, retired_by=RETIRED_BY_OPERATOR
+                )
             for model_id in report.deleted:
                 await self._db.delete_registry_model(provider_id, model_id)
         return report

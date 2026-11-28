@@ -334,7 +334,7 @@ function modelState(model) {
       title: 'Пара выдана, но такой строки в реестре нет: запрос к ней не пройдёт' };
   }
   if (!model.is_active) {
-    return { text: 'снята поставщиком', className: 'warn',
+    return { text: 'снята', className: 'warn',
       title: model.deprecated_at ? `снята ${model.deprecated_at}` : '' };
   }
   return { text: 'доступна', className: 'ok' };

@@ -250,7 +250,8 @@ function renderReports(reports) {
     } else {
       block.appendChild(el('p',
         `видно ${report.seen} · добавлено ${report.added} · обновлено ${report.updated} `
-        + `· снято ${report.deprecated}`));
+        + `· снято ${report.deprecated}`
+        + (report.kept_retired ? ` · снятых вручную не тронуто ${report.kept_retired}` : '')));
       if (report.deprecated) {
         block.appendChild(el('a', 'снятые модели →', { href: '/models?state=retired' }));
       }

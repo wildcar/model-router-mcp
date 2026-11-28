@@ -451,6 +451,11 @@ aside from it:
   the server. The connection was switched to `browse` and the row retired;
   the default for `internal` stays `full` (right for a vLLM serving one
   model), and the form now says when to choose the other.
+- **Decided after the check (owner, 2026-11-28): a model retired by hand stays
+  retired.** The console's retirement and the sweep mark the row
+  `retired_by = 'operator'`; a sync skips it in every scope, and only the
+  operator returns it («Вернуть в реестр», or adoption). Rows retired before
+  this carry no mark and follow the old rule.
 - **Not done:** the live check against a vLLM (needs its address on the
   installation); BotHub's `GET /images/models` schemas are not mapped, so its
   image models take the common `size` / `quality` / `n` and whatever a row's

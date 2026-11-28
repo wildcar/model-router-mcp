@@ -432,6 +432,79 @@ async def test_a_row_the_backend_refused_is_not_revived_by_the_catalog(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_a_row_an_operator_retired_is_not_revived_by_a_mirrored_catalog(tmp_path):
+    """Second installation, 2026-11-28: an Ollama lists its embeddings model as
+    a plain id, the operator retired the row, and the next sync of the mirrored
+    catalog put it back into the chat pool."""
+    db = await _db(tmp_path)
+    try:
+        adapter = FakeCatalogAdapter([_model("chat"), _model("embeddings")])
+        registry = RegistryService(db, adapters={"vendor": adapter})
+        await registry.sync_all(force=True)
+
+        await db.deprecate_registry_model("vendor", "embeddings", retired_by="operator")
+        report = (await registry.sync_all(force=True))[0]
+
+        assert report.kept_retired == 1 and report.updated == 1 and report.held == 0
+        assert {m.model_id for m in await db.list_registry_models()} == {"chat"}
+
+        # It holds while the server drops the id and lists it again...
+        adapter.catalog = [_model("chat")]
+        await registry.sync_all(force=True)
+        adapter.catalog = [_model("chat"), _model("embeddings")]
+        await registry.sync_all(force=True)
+        row = await db.get_registry_model("vendor", "embeddings")
+        assert row.is_active is False and row.retired_by == "operator"
+
+        # ...and ends with the operator's own restore: the row is the catalog's again.
+        await db.restore_registry_model("vendor", "embeddings")
+        report = (await registry.sync_all(force=True))[0]
+        assert report.kept_retired == 0
+        assert {m.model_id for m in await db.list_registry_models()} == {"chat", "embeddings"}
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_catalog_lost_comes_back_when_the_catalog_lists_it_again(tmp_path):
+    """The other half: nobody decided anything about this row, so it follows the provider."""
+    db = await _db(tmp_path)
+    try:
+        adapter = FakeCatalogAdapter([_model("a"), _model("b")])
+        registry = RegistryService(db, adapters={"vendor": adapter})
+        await registry.sync_all(force=True)
+        adapter.catalog = [_model("a")]
+        await registry.sync_all(force=True)
+        assert (await db.get_registry_model("vendor", "b")).is_active is False
+        adapter.catalog = [_model("a"), _model("b")]
+        report = (await registry.sync_all(force=True))[0]
+        assert report.kept_retired == 0
+        assert (await db.get_registry_model("vendor", "b")).is_active is True
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_of_unconfirmed_rows_is_an_operators_retirement(tmp_path):
+    db = await _db(tmp_path)
+    try:
+        adapter = FakeCatalogAdapter([_model("never-answered")])
+        registry = RegistryService(db, adapters={"vendor": adapter})
+        await registry.sync_all(force=True)
+        swept = await registry.prune_unconfirmed("vendor", dry_run=False)
+        assert swept.retired == ["never-answered"]
+        await registry.sync_all(force=True)
+        row = await db.get_registry_model("vendor", "never-answered")
+        assert row.is_active is False and row.retired_by == "operator"
+        # Adoption is the explicit way back here too.
+        await registry.adopt_models("vendor", ["never-answered"])
+        row = await db.get_registry_model("vendor", "never-answered")
+        assert row.is_active is True and row.retired_by is None
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_restoring_by_hand_clears_the_backend_mark(tmp_path):
     db = await _db(tmp_path)
     try:
