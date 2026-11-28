@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
 
 import httpx
 import pytest
@@ -330,8 +331,8 @@ class FakeSMTP:
     def __exit__(self, *exc):
         self.events.append(("quit",))
 
-    def starttls(self):
-        self.events.append(("starttls",))
+    def starttls(self, context=None):
+        self.events.append(("starttls", context))
 
     def login(self, user, password):
         self.events.append(("login", user, password))
@@ -352,6 +353,9 @@ async def test_email_sends_one_message_to_all_recipients():
     assert (smtp.host, smtp.port) == ("smtp.example.org", 587)
     kinds = [e[0] for e in smtp.events]
     assert kinds == ["starttls", "login", "send", "quit"]
+    # The password follows STARTTLS, so the server has to prove who it is first.
+    context = smtp.events[0][1]
+    assert context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
     msg = smtp.events[2][1]
     assert msg["Subject"] == "[model-router] insufficient_credits"
     assert msg["To"] == "a@example.org, b@example.org"

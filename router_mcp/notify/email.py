@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import smtplib
+import ssl
 from email.message import EmailMessage
 from typing import Any, Callable
 
@@ -58,7 +59,12 @@ class EmailChannel:
         msg.set_content(body)
         with self._smtp_factory(self._host, self._port, timeout=self._timeout) as smtp:
             if self._starttls:
-                smtp.starttls()
+                # smtplib's own default context checks neither the certificate nor
+                # the name on it, so anybody on the path could answer as the mail
+                # server and be handed the mailbox password. The default context
+                # checks both against the system's authorities; a mail server with
+                # a private one is named through SSL_CERT_FILE.
+                smtp.starttls(context=ssl.create_default_context())
             if self._user and self._password:
                 smtp.login(self._user, self._password)
             smtp.send_message(msg)

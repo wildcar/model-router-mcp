@@ -1260,7 +1260,9 @@ Channels come from `.env` and are on only when fully configured: Telegram
 (`NOTIFY_TELEGRAM_BOT_TOKEN` + `NOTIFY_TELEGRAM_CHAT_IDS`, comma separated,
 plain Bot API `sendMessage` in HTML parse mode with the first line bold and
 everything escaped) and e-mail (`NOTIFY_EMAIL_TO` + `NOTIFY_SMTP_HOST`, plus
-port/user/password/STARTTLS/from; stdlib `smtplib` in a worker thread). No
+port/user/password/STARTTLS/from; stdlib `smtplib` in a worker thread; after
+STARTTLS the server's certificate and name are verified before the password is
+sent, a private authority goes through `SSL_CERT_FILE`). No
 channel configured means nothing is ever sent; the console says so.
 
 Three filters stand between a failure and a message, in this order:
