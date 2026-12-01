@@ -139,11 +139,13 @@ asked. `mr_calls` (20 a second, 60 at once) covers `/mcp` and `/api/`,
 one address holds at most 40 connections. Applications that share an address
 share the numbers: raise the rate in the `limit_req_zone` lines if honest
 traffic meets a 429 (`grep "limiting requests" /var/log/nginx/error.log` shows
-who did). To add the limits to a config that is already live, copy four things
+who did). To add the limits to a config that is already live, copy five things
 from the template by hand: the three `limit_*_zone` lines above the server
 blocks; `limit_req_status`, `limit_conn_status` and `limit_conn` into the TLS
 server block; the `limit_req` line into `/mcp` and the `cli|runs` location;
-and the three new locations (`= /login`, the invitation links, `/api/`).
+the `@too_many_requests` location with its `error_page 429` lines, which make
+the refusal a JSON error for programs; and the four new locations (`= /login`,
+`/invite/`, `/api/v1/invite/`, `/api/`).
 
 Do **not** copy this file over a config that is already live: certbot rewrites
 `/etc/nginx/sites-available/model-router` in place, adding the TLS server block,

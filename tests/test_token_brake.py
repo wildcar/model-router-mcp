@@ -160,3 +160,23 @@ def test_on_the_real_app_issuing_and_revoking_are_seen_at_once(client):
     finally:
         brake.max_failures = kept
         brake._failures.clear()
+
+
+def test_the_proxys_refusal_has_the_applications_shape():
+    """Over a limit nginx answers by itself, from a string in the template.
+    That string must stay the envelope a client already parses."""
+    import json
+    import re
+    from pathlib import Path
+
+    from router_mcp.web.views import error_envelope
+
+    template = Path(__file__).resolve().parent.parent / "deploy" / "nginx-model-router.conf"
+    bodies = re.findall(r"return 429 '(.+)';", template.read_text(encoding="utf-8"))
+    assert len(bodies) == 1
+    # nginx would read `$name` in the string as a variable.
+    assert "$" not in bodies[0]
+    error = json.loads(bodies[0])["error"]
+    assert set(error) == set(error_envelope(RouterError("x"))["error"])
+    assert error["code"] == "too_many_requests"
+    assert error["retriable"] is True and error["retry_after_s"] == 1

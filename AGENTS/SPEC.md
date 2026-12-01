@@ -904,6 +904,7 @@ provider_status, retry_after_s, hint}}`.
 | `not_found` | 404 | log entry or blob does not exist |
 | `invite_expired` | 410 | an invitation link past its date (a revoked or unknown one is `not_found`) |
 | `too_many_attempts` | 429 | ten unknown tokens, or ten wrong invitation codes, from one address in ten minutes; `retry_after_s` and a `Retry-After` header say how long |
+| `too_many_requests` | 429 | answered by the proxy in front, not by the application: one address over the request or connection limit of the nginx template; `retry_after_s: 1`, no `log_id` |
 | `unknown_model` | 404 | no registry row for the model id |
 | `model_retired` / `provider_disabled` / `model_unavailable` | 409 | the pair cannot serve the request |
 | `response_truncated` | 422 | output ceiling hit before any content |
@@ -1657,7 +1658,10 @@ everything.
 - The nginx template bounds what one client address may ask before the
   application sees it: `mr_calls` (20 r/s, burst 60) on `/mcp` and `/api/`,
   `mr_doors` (1 r/s, burst 10) on `/login`, `/invite/*` and `/api/v1/invite/*`,
-  and 40 connections at once; over the limit nginx answers 429. Invitation
+  and 40 connections at once; over the limit nginx answers 429. On the paths
+  programs call (`/mcp`, `/api/`) that answer is the error envelope with the
+  code `too_many_requests` and `Retry-After: 1`, written in the template; the
+  sign-in page and the invitation page get nginx's plain page. Invitation
   paths take a body of 64 KB. Elsewhere a body may be 50 MB whether or not the
   caller has access: nginx cannot tell a real token from a made-up one, so
   the limits are what bounds it. Addresses that share an origin share the
