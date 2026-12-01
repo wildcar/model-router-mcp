@@ -132,6 +132,19 @@ Timeouts matter here: `/mcp` and `/api/cli` get 3600s, the rest of the console
 600s. nginx defaults to 60s when `proxy_read_timeout` is unset, which answers 504
 on a long `codex`/`claude` run while the subprocess keeps working.
 
+Request limits (since 2026-12-02): the template counts requests and connections
+per client address and answers 429 over the limit, before the application is
+asked. `mr_calls` (20 a second, 60 at once) covers `/mcp` and `/api/`,
+`mr_doors` (1 a second, 10 at once) the sign-in page and invitation links, and
+one address holds at most 40 connections. Applications that share an address
+share the numbers: raise the rate in the `limit_req_zone` lines if honest
+traffic meets a 429 (`grep "limiting requests" /var/log/nginx/error.log` shows
+who did). To add the limits to a config that is already live, copy four things
+from the template by hand: the three `limit_*_zone` lines above the server
+blocks; `limit_req_status`, `limit_conn_status` and `limit_conn` into the TLS
+server block; the `limit_req` line into `/mcp` and the `cli|runs` location;
+and the three new locations (`= /login`, the invitation links, `/api/`).
+
 Do **not** copy this file over a config that is already live: certbot rewrites
 `/etc/nginx/sites-available/model-router` in place, adding the TLS server block,
 the real `server_name` and the 80 to 443 redirect. Copying the repo template over

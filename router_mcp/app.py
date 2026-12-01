@@ -24,7 +24,12 @@ from mcp.server.transport_security import TransportSecuritySettings
 from router_mcp.bootstrap import build_core
 from router_mcp.config import Settings, load_settings
 from router_mcp.domain.caller import CONSOLE, Caller, reset_caller, set_caller
-from router_mcp.domain.errors import RouterError, Unauthenticated
+from router_mcp.domain.errors import (
+    TOKEN_HINT,
+    RouterError,
+    TooManyAttempts,
+    Unauthenticated,
+)
 from router_mcp.logging_config import setup_logging
 from router_mcp.mcp_server.tools import mcp
 from router_mcp.runtime import get_core, set_core
@@ -85,10 +90,21 @@ class McpTrailingSlashMiddleware:
 
 
 Authenticate = Callable[[str], Awaitable[Caller]]
+IsLiveToken = Callable[[str], Awaitable[bool]]
 
 # Where a program may come with a project token. Everything else behind the
 # gate is a console page, which only a browser session opens.
 _API_PREFIXES = ("/api/", "/blobs/")
+
+
+def _client_address(scope) -> str:
+    """Who is on the other end, as the proxy in front reports it (`X-Real-IP`),
+    else the peer of the connection. The same reading the login throttle uses."""
+    for name, value in scope.get("headers") or []:
+        if name == b"x-real-ip" and value:
+            return value.decode("latin-1")
+    client = scope.get("client")
+    return client[0] if client else "?"
 
 
 def _bearer_token(scope) -> str | None:
@@ -121,15 +137,30 @@ class GateMiddleware:
     project token may then *do* is the handler's side (`web/access.py`) and
     the router's (the grant).
 
+    Unknown tokens are counted per client address (`brake`). An address over
+    the limit is answered 429 without a lookup, except for a token that is
+    live: clients behind one address must not lose their access because a
+    neighbour keeps sending a revoked one.
+
     Raw ASGI, not BaseHTTPMiddleware: streamable HTTP and long CLI runs stream
     their bodies, and a refusal must drain the request first (see
     `_drain_request_body`).
     """
 
-    def __init__(self, app, auth: WebAuth | None, authenticate: Authenticate) -> None:
+    def __init__(
+        self,
+        app,
+        auth: WebAuth | None,
+        authenticate: Authenticate,
+        *,
+        brake: Brake | None = None,
+        is_live_token: IsLiveToken | None = None,
+    ) -> None:
         self.app = app
         self.auth = auth
         self.authenticate = authenticate
+        self.brake = brake
+        self.is_live_token = is_live_token
 
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") != "http":
@@ -144,8 +175,25 @@ class GateMiddleware:
         is_api = path.startswith(_API_PREFIXES)
         token = _bearer_token(scope) if (is_mcp or is_api) else None
         if token is not None:
+            address = _client_address(scope)
+            if await self._braked(address, token):
+                await self._refuse(
+                    scope, receive, send,
+                    TooManyAttempts(
+                        "Too many unknown tokens from this address; nothing is looked "
+                        "up for it for ten minutes. Check the token before retrying.",
+                        retry_after_s=float(self.brake.window_s),
+                        hint=dict(TOKEN_HINT),
+                    ),
+                )
+                return
             try:
                 caller = await self.authenticate(token)
+            except Unauthenticated as exc:
+                if self.brake is not None:
+                    self.brake.record(address)
+                await self._refuse(scope, receive, send, exc)
+                return
             except RouterError as exc:
                 await self._refuse(scope, receive, send, exc)
                 return
@@ -179,6 +227,13 @@ class GateMiddleware:
             scope, receive, send,
             Unauthenticated("Нужно войти в консоль или передать токен проекта."),
         )
+
+    async def _braked(self, address: str, token: str) -> bool:
+        if self.brake is None or not self.brake.blocked(address):
+            return False
+        if self.is_live_token is not None and await self.is_live_token(token):
+            return False
+        return True
 
     async def _call_as(self, caller: Caller, scope, receive, send) -> None:
         marker = set_caller(caller)
@@ -314,9 +369,18 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         # middleware stack exists.
         return await get_core().projects.authenticate(token)
 
+    async def is_live_token(token: str) -> bool:
+        return await get_core().projects.is_live_token(token)
+
+    # Unknown tokens, counted per address. Its own counter, apart from the
+    # invitation codes and the console login: a client with a stale token must
+    # not close the invitation page for its neighbours, or the other way round.
+    app.state.token_brake = Brake()
+
     # Who is calling: a project token, or the console's session.
     app.add_middleware(
-        GateMiddleware, auth=app.state.web_auth, authenticate=authenticate
+        GateMiddleware, auth=app.state.web_auth, authenticate=authenticate,
+        brake=app.state.token_brake, is_live_token=is_live_token,
     )
     # Outermost, so nothing ever sees a slash-less /mcp and redirects it.
     app.add_middleware(McpTrailingSlashMiddleware)

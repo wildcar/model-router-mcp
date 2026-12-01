@@ -45,4 +45,8 @@ def client(app_db_path, tmp_path_factory):
         WEB_AUTH_HTPASSWD=None,
     )
     with TestClient(build_app(settings)) as c:
+        # Every module shares this app and one client address, and several of
+        # them send unknown tokens on purpose. The brake on those is tested on
+        # its own (tests/test_token_brake.py), which sets the limit back.
+        c.app.state.token_brake.max_failures = 10**9
         yield c

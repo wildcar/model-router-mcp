@@ -101,6 +101,7 @@ on it; adapters never touch storage/mcp directly.
 49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
 50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
 51. ✅ A new project comes in by invitation and by nothing else: the administrator issues a one-time link, its holder (a person on a page or an agent over JSON) fills in an application, asks questions in a thread and, once the administrator approves, collects the project's token at the same link, once. Both sides are plain HTTP calls, so a model can work either. See «Invitations». [ADR-0011, §7a]
+52. ✅ A caller without access is bounded before any token is checked: per client address the nginx template limits requests (`/mcp` and the API; the sign-in page and invitation links separately) and connections, and the application counts unknown tokens and stops looking them up, while a live token from the same address still passes. See «Who is calling» and «Deployment».
 
 ## Tasks, media and billing groups (30)
 
@@ -458,6 +459,17 @@ invitations (51) are implemented; the rest of the section is marked planned.
   `POST /projects/{id}/tokens`. Several may be live per project; revoking one
   is immediate. An unknown and a revoked token answer the same
   `unauthenticated`.
+- **Unknown tokens are counted** per client address (`X-Real-IP` from the
+  proxy in front, else the peer). After 10 `unauthenticated` answers in 10
+  minutes the address gets 429 `too_many_attempts` with `Retry-After` for the
+  rest of the window, without a lookup. A token that is live still passes from
+  that address and goes through the ordinary check: several projects on one
+  host, or an office behind one gateway, share an address, and one of them
+  retrying a revoked token must not stop the others. The live set is kept in
+  memory, refreshed when a token is issued or revoked and every 60 seconds. A
+  request with no token, and a token of a suspended project, are not counted.
+  Three counters, each on its own: unknown tokens, wrong invitation codes
+  (see «Invitations»), failed console sign-ins (see «Console login»).
 - **Project.** `id` (slug `[a-z0-9][a-z0-9-]{1,39}`, immutable), `name`,
   `contact_email`, `status` (`active` | `suspended` | `closed`), `expires_at`
   (a date, inclusive), `app_url`, `app_name`. Anything but an active,
@@ -891,7 +903,7 @@ provider_status, retry_after_s, hint}}`.
 | `bad_request` | 400 | caller sent a malformed value |
 | `not_found` | 404 | log entry or blob does not exist |
 | `invite_expired` | 410 | an invitation link past its date (a revoked or unknown one is `not_found`) |
-| `too_many_attempts` | 429 | ten wrong invitation codes from one address in ten minutes |
+| `too_many_attempts` | 429 | ten unknown tokens, or ten wrong invitation codes, from one address in ten minutes; `retry_after_s` and a `Retry-After` header say how long |
 | `unknown_model` | 404 | no registry row for the model id |
 | `model_retired` / `provider_disabled` / `model_unavailable` | 409 | the pair cannot serve the request |
 | `response_truncated` | 422 | output ceiling hit before any content |
@@ -1642,6 +1654,14 @@ everything.
   behind nginx + TLS on a subdomain. `Restart=always`; updates via `deploy/deploy.sh`.
   Full runbook: `deploy/DEPLOY.md`. Artifacts: `deploy/model-router-mcp.service`,
   `deploy/install.sh`, `deploy/deploy.sh`, `deploy/nginx-model-router.conf`.
+- The nginx template bounds what one client address may ask before the
+  application sees it: `mr_calls` (20 r/s, burst 60) on `/mcp` and `/api/`,
+  `mr_doors` (1 r/s, burst 10) on `/login`, `/invite/*` and `/api/v1/invite/*`,
+  and 40 connections at once; over the limit nginx answers 429. Invitation
+  paths take a body of 64 KB. Elsewhere a body may be 50 MB whether or not the
+  caller has access: nginx cannot tell a real token from a made-up one, so
+  the limits are what bounds it. Addresses that share an origin share the
+  numbers; they are meant to be raised if honest traffic meets a 429.
 - Secrets/config live in `.env` (see `.env.example`); never committed.
 - Runtime data (`data/router.db`, `data/blobs/`, `data/models/`) and `logs/` are gitignored.
 - Local model weights: `deploy/fetch-models.sh` (called by `install.sh` and

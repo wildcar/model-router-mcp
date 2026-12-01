@@ -35,6 +35,10 @@ _SHOWN_CHARS = len(TOKEN_PREFIX) + 6
 # A slug: it goes into URLs, log rows and e-mail subjects.
 PROJECT_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# How long the in-memory set of live token fingerprints is trusted. Issuing and
+# revoking through this service refresh it at once; the timer is for a row
+# somebody changed in the database by hand.
+_LIVE_SET_TTL_S = 60.0
 # `last_used_at` answers «этим токеном ещё пользуются?»; a write per request
 # would put every call behind the database's write lock to keep a minute hand.
 _TOUCH_EVERY_S = 60.0
@@ -60,6 +64,8 @@ class ProjectService:
     def __init__(self, db: Database) -> None:
         self._db = db
         self._touched: dict[int, float] = {}
+        self._live: set[str] = set()
+        self._live_read_at: float | None = None
 
     # --- the gate ---------------------------------------------------------
     async def authenticate(self, token: str) -> Caller:
@@ -91,6 +97,23 @@ class ProjectService:
             app_url=project.app_url,
             app_name=project.app_name,
         )
+
+    async def is_live_token(self, token: str) -> bool:
+        """Is this a token that is not revoked? Answered from memory.
+
+        For the gate's brake only: an address that sent too many unknown
+        tokens is no longer looked up in the database, and this is how a real
+        token from the same address still gets through. It decides nothing
+        else: a token that passes here goes on to `authenticate`, which reads
+        the row and applies the project's state.
+        """
+        if not token.startswith(TOKEN_PREFIX):
+            return False
+        now = time.monotonic()
+        if self._live_read_at is None or now - self._live_read_at >= _LIVE_SET_TTL_S:
+            self._live = await self._db.live_token_hashes()
+            self._live_read_at = now
+        return hash_token(token) in self._live
 
     async def describe(self, caller: Caller) -> dict[str, Any]:
         """What a project is told about itself: the record and the grant.
@@ -218,12 +241,14 @@ class ProjectService:
         row = await self._db.create_project_token(
             project_id, hash_token(token), token[:_SHOWN_CHARS], label.strip()[:100]
         )
+        self._live_read_at = None
         return row | {"token": token}
 
     async def revoke_token(self, project_id: str, token_id: int) -> None:
         if not await self._db.revoke_project_token(project_id, token_id):
             raise NotFound("Токен не найден или уже отозван")
         self._touched.pop(token_id, None)
+        self._live_read_at = None
 
     # --- the grant --------------------------------------------------------
     async def set_models(

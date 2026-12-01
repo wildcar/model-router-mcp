@@ -284,6 +284,13 @@ class ProjectTables:
             return None
         return _project(row), int(row["token_id"])
 
+    async def live_token_hashes(self) -> set[str]:
+        """Fingerprints of every token that is not revoked. Small: tens of rows."""
+        rows = await self._fetchall(
+            "SELECT token_hash FROM project_tokens WHERE revoked_at IS NULL"
+        )
+        return {r["token_hash"] for r in rows}
+
     async def touch_project_token(self, token_id: int) -> None:
         conn = await self._get_conn()
         async with self._write_lock:
