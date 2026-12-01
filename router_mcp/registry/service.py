@@ -28,13 +28,15 @@ import asyncio
 import dataclasses
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from router_mcp.adapters.base import ProviderAdapter
 from router_mcp.domain.errors import BadRequest, NotConfigured
+from router_mcp.registry import pins
 from router_mcp.registry.models import RegistryModel
+from router_mcp.registry.pins import PinState
 from router_mcp.storage.database import Database
 
 logger = logging.getLogger(__name__)
@@ -137,6 +139,11 @@ class RegistryService:
         self._ttl_seconds = ttl_seconds
         self._expires_at = 0.0
         self._lock = asyncio.Lock()
+        # What the last check found for every row pinned to hosts. In memory:
+        # it is a statement about the provider this minute, and the first sync
+        # after a start rebuilds it.
+        self._pins: dict[tuple[str, str], PinState] = {}
+        self._pins_listener: Callable[[PinState], None] | None = None
 
     async def close(self) -> None:  # pragma: no cover - adapters own their clients
         return None
@@ -153,6 +160,7 @@ class RegistryService:
             reports: list[SyncReport] = []
             for provider_id in sorted(self._adapters):
                 reports.append(await self._sync_one(provider_id))
+                await self.check_pins(provider_id)
             # The TTL is set even when individual providers failed: a broken
             # upstream must not turn every request into a retry storm.
             self._expires_at = time.monotonic() + self._ttl_seconds
@@ -172,7 +180,9 @@ class RegistryService:
         if provider_id not in self._adapters:
             raise BadRequest(f"Unknown provider {provider_id!r}")
         async with self._lock:
-            return await self._sync_one(provider_id)
+            report = await self._sync_one(provider_id)
+            await self.check_pins(provider_id)
+            return report
 
     async def _sync_one(self, provider_id: str) -> SyncReport:
         adapter = self._adapters[provider_id]
@@ -252,6 +262,92 @@ class RegistryService:
             await self._db.deprecate_registry_model(provider_id, model_id)
             report.deprecated += 1
         return report
+
+    # --- pinned hosts -----------------------------------------------------
+    def on_pins_lost(self, listener: Callable[[PinState], None] | None) -> None:
+        """Who is told when a pinned host disappears. One listener, the notifier."""
+        self._pins_listener = listener
+
+    def pin_state(self, provider_id: str, model_id: str) -> PinState | None:
+        """The last check of one row, or None if it is not pinned or not checked yet."""
+        return self._pins.get((provider_id, model_id))
+
+    def broken_pins(self) -> list[PinState]:
+        """Rows pinned to at least one host the provider no longer lists."""
+        return sorted(
+            (s for s in self._pins.values() if s.broken),
+            key=lambda s: (s.provider_id, s.model_id),
+        )
+
+    async def check_pins(self, provider_id: str) -> list[PinState]:
+        """Hold every pinned row of one provider against its live host list.
+
+        Runs after each catalog sync. A catalog says the model id exists and
+        nothing about who serves it, so a row can stay «seen upstream» while
+        every host it is pinned to is gone.
+        """
+        adapter = self._adapters.get(provider_id)
+        if adapter is None or not adapter.is_configured():
+            return []
+        rows = await self._db.list_registry_models(
+            service_provider_id=provider_id, active_only=True
+        )
+        pinned = {m.model_id: m for m in rows if pins.pinned_hosts(m.provider_routing)}
+        # A row that was unpinned or retired has nothing left to report.
+        for key in [k for k in self._pins if k[0] == provider_id and k[1] not in pinned]:
+            del self._pins[key]
+        states: list[PinState] = []
+        for model in pinned.values():
+            state = await self.check_pin(model, announce=True)
+            if state is not None:
+                states.append(state)
+        return states
+
+    async def check_pin(self, model: RegistryModel, *, announce: bool = False) -> PinState | None:
+        """Check one row now. `announce` is off for an edit made in the console:
+        the operator who just typed the list is looking at the answer already.
+
+        A fetch that fails keeps the previous finding. «Не смогли спросить» is
+        not «хостов нет», and an alarm on a timeout would be believed once.
+        """
+        key = (model.service_provider_id, model.model_id)
+        if not pins.pinned_hosts(model.provider_routing) or not model.is_active:
+            self._pins.pop(key, None)
+            return None
+        adapter = self._adapters.get(model.service_provider_id)
+        if adapter is None:
+            return None
+        try:
+            hosts = await adapter.list_model_hosts(model.model_id)
+        except Exception as exc:  # the check must never break a sync or a save
+            logger.warning(
+                "Host list fetch failed for %s/%s: %s",
+                model.service_provider_id, model.model_id, exc,
+            )
+            return self._pins.get(key)
+        if hosts is None:
+            return None
+        state = pins.check(
+            model.service_provider_id, model.model_id, model.provider_routing, hosts, _now()
+        )
+        missing, left = state.missing, state.left
+        previous = self._pins.get(key)
+        self._pins[key] = state
+        # One message per host that went missing, not one per sync: a list
+        # that is still short half an hour later is the same news.
+        newly = set(missing) - set(previous.missing if previous else ())
+        if newly:
+            logger.warning(
+                "Pinned hosts gone for %s/%s: %s (left: %s)",
+                state.provider_id, state.model_id, ", ".join(missing),
+                "n/a" if left is None else ", ".join(left) or "none",
+            )
+            if announce and self._pins_listener is not None:
+                try:
+                    self._pins_listener(state)
+                except Exception:  # pragma: no cover - a listener is not our caller
+                    logger.warning("Pin listener failed", exc_info=True)
+        return state
 
     # --- browse / adopt / prune ------------------------------------------
     async def browse_provider(self, provider_id: str) -> dict:

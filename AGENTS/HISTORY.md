@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-01 · закреплённые хосты сверяются со списком OpenRouter
+- What: `list_model_hosts` у адаптера OpenRouter, сравнение в `registry/pins.py`, проверка после каждой синхронизации и при сохранении `provider_routing`; строка в «Списке работы», предупреждение в карточке модели, сообщение `pinned_hosts_gone`; 18 новых тестов, всего 679.
+- Why: с 2026-11-30 у GLM 5.3 Flash из четырёх закреплённых хостов остался один Novita, прод отказал posinus в 245 из 834 запросов с 429, и узнали об этом только по оповещениям об ошибках.
+- Files: router_mcp/registry/pins.py, router_mcp/registry/service.py, router_mcp/adapters/openrouter.py, router_mcp/notify/service.py, router_mcp/web/health.py, router_mcp/web/api.py, tests/test_pinned_hosts.py, AGENTS/SPEC.md
+- Next: оператор меняет список хостов строки GLM в консоли личного сервера; выкатка туда же.
+
 ## 2026-12-01 · `STATE.md` сокращён до живой картины, старое в архиве
 - What: прежний `STATE.md` (110 КБ, пункты с июля) перенесён без изменений в `AGENTS/archive/STATE-until-2026-12-01.md`; новый держит две установки, состояние волн ADR-0011, правила, которые легко забыть, планы и открытые вопросы. В `AGENTS.md` записано, что файл переписывается и держится в пределах 150 строк.
 - Why: файл рос добавлением вместо перезаписи, раздел «Дальше» наполовину состоял из закрытых пунктов; владелец предложил отсечь старое с момента, когда роутер стали делать для корпоративной сети.

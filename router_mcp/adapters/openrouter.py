@@ -691,6 +691,40 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
                 models.append(model)
         return models
 
+    async def list_model_hosts(self, model_id: str) -> list[str] | None:
+        """The hosts serving one model, by every name `provider.only` may use.
+
+        `GET /models/{id}/endpoints` lists one entry per host and variant with
+        a `tag` («novita/fp8», «fireworks») and a display name («Novita»). A
+        routing object may name a host by the tag or by the bare slug, so both
+        are returned; the caller compares case-insensitively.
+        """
+        if not self.is_configured():
+            return None
+        response = await self._request_with_retry(
+            "GET", f"/models/{model_id}/endpoints", headers=self._app_headers()
+        )
+        try:
+            payload = response.json()
+        except json.JSONDecodeError as exc:
+            raise ProviderUnavailable("OpenRouter returned invalid JSON") from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        endpoints = data.get("endpoints") if isinstance(data, dict) else None
+        if not isinstance(endpoints, list):
+            # Not "nobody serves it": an answer of another shape says nothing
+            # about hosts, and reading it as an empty list would report every
+            # pinned host as gone.
+            raise ProviderUnavailable("OpenRouter endpoints answer has no endpoint list")
+        hosts: list[str] = []
+        for item in endpoints:
+            if not isinstance(item, dict):
+                continue
+            for key in ("tag", "provider_name"):
+                value = item.get(key)
+                if isinstance(value, str) and value.strip():
+                    hosts.append(value.strip())
+        return hosts
+
     @staticmethod
     def _to_float(value: Any) -> float:
         if value is None:

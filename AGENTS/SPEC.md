@@ -1162,6 +1162,30 @@ silently. Human-only like `input_map`; `{}` clears it. The host OpenRouter
 picked is recorded in the run timeline as an `upstream` step («хост: Novita»).
 A pinned row is priced by hand at the dearest pinned host.
 
+Pinned hosts are checked against the provider's live list. OpenRouter drops a
+host from a model without notice while the catalog goes on listing the model,
+so after every catalog sync (and on a PATCH that sets `provider_routing`) the
+registry asks `GET /models/{id}/endpoints` for each active row whose routing
+names hosts in `only` or `order` and compares. A pinned name matches a live
+`tag` exactly («novita/fp8») or as its bare slug («novita»), case-insensitive;
+`novita/fp4` does not match a listed `novita/fp8`. The finding is kept in
+memory per row: `pinned`, `missing`, `left` (the hosts of `only` still served,
+null when the row has no `only`), `only_total`, `checked_at`. A failed fetch
+or an answer without an endpoint list keeps the previous finding. Where it
+shows:
+
+- `GET /api/v1/registry/models` and the PATCH answer carry it as
+  `routing_check` on a pinned row that was checked; the model card prints the
+  missing hosts and what is left above the «Хосты OpenRouter» field. Not part
+  of `list_models` or the project API.
+- `GET /api/v1/health/summary` adds one `work` line per row with a missing
+  host, linked to `/models`.
+- The notifier sends one message when a host first goes missing (code
+  `pinned_hosts_gone`, see Notifications). A list that is still short at the
+  next sync sends nothing; another host leaving sends again. An edit in the
+  console is checked silently. The state is rebuilt by the first sync after a
+  start, so a restart with a broken pin repeats the message once.
+
 Price protection is keyed on the origin of the **price**, not of the row. A
 number a human vouched for (`price_source_kind` of `manual` or `page`) survives
 synchronisation while the row stays a catalog row and keeps receiving name,
@@ -1321,6 +1345,14 @@ The message: `⛔ <SELF_APP_NAME>: <code>`, then provider · model · task, then
 приложение · метка · канал, then `HTTP <status> · <Type>: <message>`, then
 `Запись #<id>: <SELF_APP_URL>/logs?log=<id>`. The e-mail subject is
 `[<name>] <code> · provider · model · task`.
+
+A second kind of message is not about a run: `⚠️ <SELF_APP_NAME>:
+pinned_hosts_gone`, then provider · model, the hosts the provider no longer
+lists, how many hosts of `only` still serve («работает 1 из 4», or that none
+is left and requests will not pass) and a link to `/models`. It honours
+`NOTIFY_MUTE_CODES` (code `pinned_hosts_gone`); the app and label filters and
+the cooldown do not apply, the registry reports a host once. In `recent` it
+has `log_id: null`.
 
 `GET /api/v1/notifications` returns the channels, the three mute lists, the
 window, counters since start (sent / muted / throttled / failed) and the last

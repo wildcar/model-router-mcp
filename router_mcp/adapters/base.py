@@ -314,6 +314,15 @@ class ProviderAdapter(abc.ABC):
         """
         return None
 
+    async def list_model_hosts(self, model_id: str) -> list[str] | None:
+        """Every name a host serving this model answers to right now.
+
+        Only a marketplace has hosts behind a model id; for everything else the
+        answer is None, "no such notion here", and the pin check skips the row.
+        An empty list is a real answer: nobody serves the model.
+        """
+        return None
+
     def bind_registry(self, registry: RegistryService) -> None:  # noqa: B027
         """Hand the adapter the registry, once it exists.
 

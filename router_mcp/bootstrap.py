@@ -496,6 +496,14 @@ async def build_core(settings: Settings) -> AppCore:
     for adapter in adapters.values():
         adapter.bind_registry(registry)
     provider_rows.bind_registry(registry)
+    # Before the first sync, not after: that sync is the one that finds a pin
+    # already broken at start, and it must have somebody to tell.
+    notifier = build_notifier(settings)
+    if notifier.enabled:
+        logger.info(
+            "Notifications on: %s", ", ".join(c["name"] for c in notifier.describe()["channels"])
+        )
+    registry.on_pins_lost(notifier.pins_lost)
     # Best-effort initial catalog sync (skips providers without keys/catalogs).
     try:
         await registry.sync_all(force=True)
@@ -508,11 +516,6 @@ async def build_core(settings: Settings) -> AppCore:
         Modality.STT: settings.default_stt_model,
         Modality.TTS: settings.default_tts_model,
     }
-    notifier = build_notifier(settings)
-    if notifier.enabled:
-        logger.info(
-            "Notifications on: %s", ", ".join(c["name"] for c in notifier.describe()["channels"])
-        )
     router = ModelRouter(
         db=db, registry=registry, adapters=adapters, blobs=blobs, defaults=defaults,
         notifier=notifier,

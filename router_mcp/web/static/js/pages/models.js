@@ -338,6 +338,20 @@ function extraParamsField(model) {
 // every host that runs it, at prices several times apart, while its catalog
 // shows only the cheapest; pinning the hosts is what makes the row's price the
 // one actually charged. Sent to OpenRouter as its `provider` object, as typed.
+// The last check of the pinned hosts against OpenRouter's live list, in words;
+// empty when every pinned host is still there or the row was never checked.
+function routingCheckText(check) {
+  if (!check || !check.missing || !check.missing.length) return '';
+  let text = `У OpenRouter сейчас нет хостов: ${check.missing.join(', ')}.`;
+  if (check.left) {
+    text += check.left.length
+      ? ` Из закреплённых работает ${check.left.length} из ${check.only_total}: `
+        + `${check.left.join(', ')}, вся нагрузка идёт туда.`
+      : ' Из закреплённых не работает ни один, запросы к модели не пройдут.';
+  }
+  return text;
+}
+
 function providerRoutingField(model) {
   const box = el('div', undefined, { className: 'input-map' });
   box.appendChild(el('h3', 'Хосты OpenRouter'));
@@ -347,6 +361,8 @@ function providerRoutingField(model) {
     + 'выбирает из всех хостов, по их ценам. Цену строки при этом ставьте '
     + 'вручную по самому дорогому из закреплённых.',
     { className: 'hint' }));
+  const lost = routingCheckText(model.routing_check);
+  if (lost) box.appendChild(el('p', lost, { className: 'hint warn' }));
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('textarea', undefined, { id: 'edit-provider-routing' });
   const routing = model.provider_routing || {};

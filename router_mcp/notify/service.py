@@ -32,6 +32,7 @@ from router_mcp.domain.errors import NotConfigured, RouterError
 
 if TYPE_CHECKING:
     from router_mcp.config import Settings
+    from router_mcp.registry.pins import PinState
     from router_mcp.storage.database import RequestLogRecord
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,10 @@ logger = logging.getLogger(__name__)
 # Errors that are not `RouterError` were normalized by the router before they
 # got here, so every failure has a code; this is the one the base class carries.
 _INTERNAL = "internal_error"
+
+# Not a failed run: a pinned host the provider stopped listing (registry/pins).
+# It has a code so `NOTIFY_MUTE_CODES` can silence it like any other.
+PINS_LOST = "pinned_hosts_gone"
 
 
 class Channel(Protocol):
@@ -207,7 +212,8 @@ class Notifier:
             self._counts[bucket] += 1
         self._recent.appendleft({
             "at": (failure.at or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
-            "log_id": failure.log_id,
+            # None for a notice that is not about a run (a lost pinned host).
+            "log_id": failure.log_id or None,
             "code": failure.code,
             "provider": failure.provider,
             "model_id": failure.model_id,
@@ -271,6 +277,60 @@ class Notifier:
             lines.append(f"Ещё {repeats} таких за последние {_minutes(self._cooldown)}.")
         subject = f"[{self._service}] {failure.code}" + (f" · {where}" if where else "")
         return subject, lines
+
+    # -- a pinned host that is gone ----------------------------------------------
+
+    def pins_lost(self, pin: "PinState") -> None:
+        """Called by the registry when a pinned host leaves a model. Never raises.
+
+        No cooldown here: the registry reports a host once, when it first goes
+        missing, and a restart is the only thing that repeats it. The app and
+        label filters do not apply, there is no caller.
+        """
+        try:
+            failure = Failure(
+                code=PINS_LOST, type_name="", message="", log_id=0,
+                provider=pin.provider_id, model_id=pin.model_id,
+                at=datetime.now(timezone.utc),
+            )
+            if not self._channels:
+                self._note(failure, "no_channels")
+                return
+            if PINS_LOST in self._muted_codes:
+                self._note(failure, "muted_code")
+                return
+            task = asyncio.get_running_loop().create_task(self._deliver_pins(failure, pin))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        except Exception:  # pragma: no cover - a sync must never pay for this
+            logger.warning("Notifier failed to schedule a pin notice", exc_info=True)
+
+    async def _deliver_pins(self, failure: Failure, pin: "PinState") -> None:
+        subject, lines = self.render_pins_lost(pin)
+        failed = [r for r in await self._broadcast(subject, lines) if r["status"] != "ok"]
+        if failed:
+            self._note(failure, "failed", "; ".join(f"{r['channel']}: {r['detail']}" for r in failed))
+        else:
+            self._note(failure, "sent")
+
+    def render_pins_lost(self, pin: "PinState") -> tuple[str, list[str]]:
+        where = f"{pin.provider_id} · {pin.model_id}"
+        lines = [
+            f"⚠️ {self._service}: {PINS_LOST}",
+            where,
+            f"У поставщика больше нет хостов: {', '.join(pin.missing)}",
+        ]
+        if pin.left is not None:
+            if pin.left:
+                lines.append(
+                    f"Из закреплённых работает {len(pin.left)} из {pin.only_total}: "
+                    f"{', '.join(pin.left)}. Вся нагрузка теперь там."
+                )
+            else:
+                lines.append("Из закреплённых не осталось ни одного, запросы к модели не пройдут.")
+        if self._base_url:
+            lines.append(f"Список хостов правится в карточке модели: {self._base_url}/models")
+        return f"[{self._service}] {PINS_LOST} · {where}", lines
 
     # -- the console's button --------------------------------------------------
 

@@ -97,7 +97,8 @@ async function renderNotifications() {
       + `${Math.round(state.cooldown_seconds / 60)} мин.`
     : 'Выключены: ни один канал не настроен. Ошибки остаются только в журнале.';
   const recent = state.recent.slice(0, 5).map((r) =>
-    `#${r.log_id} ${r.code} — ${OUTCOMES[r.outcome] || r.outcome}`
+    `${r.log_id ? `#${r.log_id} ` : ''}${r.model_id && !r.log_id ? `${r.model_id} ` : ''}`
+    + `${r.code} — ${OUTCOMES[r.outcome] || r.outcome}`
     + (r.detail ? ` (${r.detail})` : ''));
   fill($('notify'), kv([
     ['Не шлются коды', state.muted_codes.join(', ') || 'все коды шлются'],

@@ -107,6 +107,20 @@ def _clean_provider_routing(raw: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _console_model(core, model: RegistryModel) -> dict[str, Any]:
+    """A registry row as the console sees it: the row plus the last host check.
+
+    `routing_check` is there only for a row pinned to hosts that was checked:
+    which pinned hosts the provider no longer lists and which are left. It is
+    the operator's business, so `list_models` and the project API do not carry it.
+    """
+    item = model_to_dict(model)
+    pin = core.registry.pin_state(model.service_provider_id, model.model_id)
+    if pin is not None:
+        item["routing_check"] = pin.as_dict()
+    return item
+
+
 def parse_fallback(value: Any) -> FallbackPolicy | None:
     """A bad policy name is the caller's mistake, so answer 400, not 502."""
     try:
@@ -1255,7 +1269,7 @@ async def api_registry_models(
             m for m in models
             if needle in m.model_id.lower() or needle in (m.display_name or "").lower()
         ]
-    items = [model_to_dict(m) for m in models]
+    items = [_console_model(core, m) for m in models]
     return page(items, total=len(items), facets=_facets(models))
 
 
@@ -1597,7 +1611,11 @@ async def api_patch_model(
         raise Conflict(
             "Строку изменили, пока она была открыта. Обновите и повторите правку."
         )
-    return model_to_dict(updated)
+    if body.provider_routing is not None:
+        # The list was just typed: hold it against the live hosts now, so a
+        # misspelt tag shows in the card on save and not at the next sync.
+        await core.registry.check_pin(updated)
+    return _console_model(core, updated)
 
 
 @api_router.post("/registry/models")

@@ -182,6 +182,16 @@ async def summary(core, started_at: float) -> dict[str, Any]:
             "text": f"{mismatched} запросов за неделю разошлись с суммой поставщика",
             "href": "/logs?cost_mismatch=true",
         })
+    # A row pinned to hosts the marketplace dropped: the requests still go out
+    # and the hosts that are left take all of them (2026-11-30, one of four).
+    for pin in core.registry.broken_pins():
+        text = f"{pin.model_id}: у {pin.provider_id} больше нет хостов {', '.join(pin.missing)}"
+        if pin.left is not None:
+            text += (
+                f", из закреплённых работает {len(pin.left)} из {pin.only_total}" if pin.left
+                else ", из закреплённых не работает ни один"
+            )
+        work.append({"text": text, "href": "/models"})
     broken = [p for p in provider_rows if p["enabled"] and not p["configured"]]
     for p in broken:
         work.append({
