@@ -150,6 +150,10 @@ class DecisionBody(BaseModel):
     # identifier the applicant left empty, a shorter list of models.
     application: dict[str, Any] | None = None
     message: str | None = None
+    # On approval only: roubles the new project may spend in a month. Not a
+    # field of the application, so the applicant neither sees nor sets it;
+    # left out, the project starts without a limit, as before.
+    limit_rub: float | None = None
 
 
 def _by() -> str:
@@ -212,7 +216,10 @@ async def api_approve_invite(invite_id: int, body: DecisionBody) -> dict[str, An
     """Create the project and its grant. The token is not issued here and is
     never in an answer to the administrator: the holder of the link collects it."""
     core = get_core()
-    await core.invites.approve(invite_id, body.application, by=_by(), message=body.message)
+    await core.invites.approve(
+        invite_id, body.application, by=_by(), message=body.message,
+        limit_rub=body.limit_rub,
+    )
     return await core.invites.card(invite_id)
 
 

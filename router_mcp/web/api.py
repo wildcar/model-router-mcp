@@ -41,6 +41,8 @@ from router_mcp.domain.task import (
     validate_task_inputs,
 )
 from router_mcp.mcp_server.serialize import model_to_dict
+from router_mcp.projects.limits import current_period
+from router_mcp.providers import cost_factor as clean_cost_factor
 from router_mcp.registry.models import PriceSchedule, RegistryModel
 from router_mcp.registry.service import RETIRED_BY_OPERATOR
 from router_mcp.storage.database import ROW_ADAPTER
@@ -115,6 +117,13 @@ def _console_model(core, model: RegistryModel) -> dict[str, Any]:
     the operator's business, so `list_models` and the project API do not carry it.
     """
     item = model_to_dict(model)
+    # What the provider's own sum is multiplied by for this model. The
+    # operator's alone: it is the gateway's margin, read off its statement,
+    # and a project is told what a run cost, not how it was derived. This
+    # function also answers a project's read of `/registry/models`, so the
+    # field is left out there rather than trusted to a caller's filter.
+    if require_caller().operator:
+        item["cost_factor"] = model.cost_factor
     pin = core.registry.pin_state(model.service_provider_id, model.model_id)
     if pin is not None:
         item["routing_check"] = pin.as_dict()
@@ -1002,7 +1011,10 @@ async def api_usage(
             "group_by": group_by,
             "groupings": sorted(core.db.USAGE_GROUPINGS),
             "daily": [
-                {"day": r["bucket"], "requests": r["requests"], "usd": r["total_usd"]}
+                {
+                    "day": r["bucket"], "requests": r["requests"],
+                    "usd": r["total_usd"], "rub": r["total_rub"],
+                }
                 for r in daily
             ],
         },
@@ -1032,7 +1044,8 @@ async def api_usage_export(
     columns = [
         "bucket", "requests", "total_tokens", "prompt_tokens", "completion_tokens",
         "cache_read_tokens", "reasoning_tokens", "confirmed_usd", "unconfirmed_usd",
-        "notional_usd", "unpriced_requests", "unknown_requests", "errors",
+        "notional_usd", "confirmed_rub", "unconfirmed_rub",
+        "unpriced_requests", "unknown_requests", "errors",
     ]
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
@@ -1043,6 +1056,43 @@ async def api_usage_export(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="usage-{group_by}.csv"'},
     )
+
+
+# --- the dollar in roubles (ADR-0011, wave D) -----------------------------
+class FxBody(BaseModel):
+    usd_rub: float
+    date: str | None = None            # YYYY-MM-DD; today (UTC) when left out
+
+
+@api_router.get("/fx")
+async def api_fx() -> dict[str, Any]:
+    """The rate requests are booked at today, where it came from and how old
+    it is, with the last rows of the table."""
+    return await get_core().fx.describe()
+
+
+@api_router.put("/fx")
+async def api_set_fx(body: FxBody) -> dict[str, Any]:
+    """A rate typed by hand, for a day the feed could not be read. A later
+    successful read of the same date replaces it."""
+    core = get_core()
+    await core.fx.set_manual(body.usd_rub, body.date)
+    return await core.fx.describe()
+
+
+@api_router.post("/fx/refresh")
+async def api_refresh_fx() -> dict[str, Any]:
+    """Read the Central Bank's feed now. Answers 200 with `error` set when it
+    could not: the point of the button is to see why, next to the rate."""
+    core = get_core()
+    error = None
+    try:
+        await core.fx.refresh()
+    except BadRequest:
+        raise
+    except Exception as exc:
+        error = str(exc)
+    return await core.fx.describe() | {"error": error}
 
 
 # --- registry admin -----------------------------------------------------
@@ -1075,6 +1125,10 @@ async def api_providers() -> dict[str, Any]:
             # made here (editable, deletable) or one this build ships.
             "perimeter": p.perimeter,
             "catalog_scope": p.catalog_scope,
+            # What its rates are counted in, and what a sum it reports is
+            # multiplied by when a model has no factor of its own (wave D).
+            "currency": p.currency,
+            "cost_factor": p.cost_factor,
             "editable": p.adapter == ROW_ADAPTER,
         }
         for p in providers
@@ -1089,6 +1143,10 @@ class ProviderRowBody(BaseModel):
     perimeter: str                      # internal | external
     catalog_scope: str | None = None    # full | browse; default follows the perimeter
     pricing_url: str | None = None
+    currency: str | None = None         # USD | RUB; USD when left out
+    # Default multiplier on the sum the provider reports; a model may carry
+    # its own. Left out: none.
+    cost_factor: float | None = None
 
 
 class ProviderRowPatch(BaseModel):
@@ -1101,6 +1159,13 @@ class ProviderRowPatch(BaseModel):
     perimeter: str | None = None
     catalog_scope: str | None = None
     pricing_url: str | None = None
+    currency: str | None = None
+    cost_factor: float | None = None    # an explicit null clears it
+
+
+# Fields of a connection that change how its runs are booked and nothing about
+# where requests go: saving them does not read the model list again.
+_MONEY_FIELDS = frozenset({"currency", "cost_factor"})
 
 
 async def _provider_card(provider_id: str, sync: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1137,6 +1202,7 @@ async def api_create_provider(body: ProviderRowBody) -> dict[str, Any]:
     row = await core.provider_rows.create(
         body.id, body.display_name, body.base_url, body.perimeter,
         catalog_scope=body.catalog_scope, pricing_url=body.pricing_url,
+        currency=body.currency, cost_factor=body.cost_factor,
     )
     return await _provider_card(row.id, await _sync_row(row.id))
 
@@ -1161,6 +1227,8 @@ async def api_patch_provider(provider_id: str, body: ProviderRowPatch) -> dict[s
     if not fields:
         # The switch alone: the answer every caller of it already reads.
         return {"id": provider_id, "enabled": body.enabled}
+    if set(fields) <= _MONEY_FIELDS:
+        return await _provider_card(provider_id)
     # An address or a scope changed: read the list again from where it points now.
     return await _provider_card(provider_id, await _sync_row(provider_id))
 
@@ -1464,6 +1532,10 @@ class ModelPatch(BaseModel):
     provider_routing: dict[str, Any] | None = None
     # What the model cannot do, in words. `""` clears it.
     description: str | None = None
+    # What the sum this model's provider reports is multiplied by to get the
+    # real debit, in the provider's currency (ADR-0011). An explicit null
+    # clears it.
+    cost_factor: float | None = None
     # Peak-hour pricing: `{"windows": ["01:00-04:00"], "multiplier": 2.0,
     # "label": "пиковый тариф"}`, times in UTC. The prices above are then the
     # base (off-peak) rate. `{}` clears it back to a flat round-the-clock rate.
@@ -1547,6 +1619,12 @@ async def api_patch_model(
             )
         cleaned = {k: str(v).strip() for k, v in body.input_map.items() if str(v).strip()}
         fields["input_map"] = json.dumps(cleaned, ensure_ascii=False)
+
+    if "cost_factor" in body.model_fields_set:
+        # Not a price of the registry, so outside both price branches and
+        # untouched by `revert_price`: the factor is the operator's reading of
+        # a statement, and no catalog has a newer one to hand back.
+        fields["cost_factor"] = clean_cost_factor(body.cost_factor)
 
     if body.default_params is not None:
         # The two keys every payload already carries are the row's and the
@@ -1692,6 +1770,10 @@ class ProjectBody(BaseModel):
     app_name: str | None = None
     # Its requests never leave the perimeter (ADR-0011).
     perimeter_only: bool = False
+    # Roubles a calendar month; left out or null means no limit.
+    limit_rub: float | None = None
+    # Per cent of the limit at which a letter goes out; left out means 80, 100.
+    alert_thresholds: list[int] | None = None
 
 
 class ProjectPatch(BaseModel):
@@ -1704,6 +1786,8 @@ class ProjectPatch(BaseModel):
     app_url: str | None = None
     app_name: str | None = None
     perimeter_only: bool | None = None
+    limit_rub: float | None = None             # null removes the limit
+    alert_thresholds: list[int] | None = None  # [] or null: no letters
 
 
 class TokenBody(BaseModel):
@@ -1724,10 +1808,20 @@ class AssignLogsBody(BaseModel):
 async def _project_card(project_id: str) -> dict[str, Any]:
     core = get_core()
     project = await core.projects.get(project_id)
+    models = await core.db.list_project_models(project_id)
+    budget = await core.limits.budget_of(project)
     return {
         "project": project.as_dict(),
         "tokens": await core.db.list_project_tokens(project_id),
-        "models": await core.db.list_project_models(project_id),
+        "models": models,
+        # The month so far against the limit, and which thresholds were told
+        # about in it.
+        "spend": budget.as_dict(),
+        "alerts": await core.db.list_project_alerts(project_id, budget.period.key),
+        # Granted models whose spend cannot reach the limit: the connection
+        # debits roubles, and nobody said what its dollar figure is worth for
+        # this model. Their runs are booked `unpriced`.
+        "unfactored": await _unfactored(models),
         # Providers a perimeter-only project is refused on. The card marks the
         # granted models served from there, so the flag's effect is visible
         # before a client meets it as a 403.
@@ -1737,14 +1831,48 @@ async def _project_card(project_id: str) -> dict[str, Any]:
     }
 
 
+async def _unfactored(models: list[dict[str, Any]]) -> list[dict[str, str]]:
+    core = get_core()
+    providers = {p.id: p for p in await core.db.get_service_providers()}
+    out: list[dict[str, str]] = []
+    for item in models:
+        provider = providers.get(item["service_provider_id"])
+        if provider is None or provider.currency == "USD" or provider.cost_factor is not None:
+            continue
+        row = await core.db.get_registry_model(item["service_provider_id"], item["model_id"])
+        if row is not None and row.cost_factor is None and not row.price_is_verified:
+            out.append(
+                {"service_provider_id": row.service_provider_id, "model_id": row.model_id}
+            )
+    return out
+
+
 @api_router.get("/projects")
 async def api_projects() -> dict[str, Any]:
-    items = await get_core().db.list_projects()
+    core = get_core()
+    period = current_period()
+    spent = await core.db.projects_spend_rub(period.start)
+    items = await core.db.list_projects()
+    for item in items:
+        value = spent.get(item["id"], 0.0)
+        limit = item["limit_rub"]
+        item["spend"] = {
+            "limit_rub": limit,
+            "spent_rub": round(value, 4),
+            "limit_left_rub": None if limit is None else round(max(limit - value, 0.0), 4),
+            "period_start": period.first_day,
+            "period_end": period.last_day,
+        }
     return page(items, total=len(items))
 
 
 @api_router.post("/projects", status_code=201)
 async def api_create_project(body: ProjectBody) -> dict[str, Any]:
+    money: dict[str, Any] = {}
+    if body.limit_rub is not None:
+        money["limit_rub"] = body.limit_rub
+    if body.alert_thresholds is not None:
+        money["alert_thresholds"] = body.alert_thresholds
     project = await get_core().projects.create(
         body.id,
         body.name,
@@ -1753,6 +1881,7 @@ async def api_create_project(body: ProjectBody) -> dict[str, Any]:
         app_url=body.app_url,
         app_name=body.app_name,
         perimeter_only=body.perimeter_only,
+        **money,
     )
     return await _project_card(project.id)
 

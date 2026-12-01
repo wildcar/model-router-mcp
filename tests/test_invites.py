@@ -264,11 +264,20 @@ def test_approval_creates_the_project_and_the_holder_collects_the_token(client):
     client.put(_api(code, "/application"), json=COMPLETE | {"project_id": slug, "models": [pair]})
     client.post(_api(code, "/submit"))
 
-    r = client.post(f"/api/v1/invites/{invite_id}/approve", json={"message": "Готово"})
+    # A limit that makes no sense stops the approval before a project exists.
+    bad = client.post(f"/api/v1/invites/{invite_id}/approve", json={"limit_rub": -5})
+    assert bad.status_code == 400 and client.get(f"/api/v1/projects/{slug}").status_code == 404
+
+    r = client.post(
+        f"/api/v1/invites/{invite_id}/approve", json={"message": "Готово", "limit_rub": 1500}
+    )
     assert r.status_code == 200, r.text
     card = r.json()
     assert card["invite"]["status"] == "approved" and card["invite"]["project_id"] == slug
     assert card["resolution"]["models"] == [pair]
+    # The limit is in force before the holder of the link can collect a token.
+    assert card["resolution"]["limit_rub"] == 1500
+    assert client.get(f"/api/v1/projects/{slug}").json()["project"]["limit_rub"] == 1500
     # The administrator is never shown the token, in this answer or any other.
     assert "mrp_" not in r.text
     project = client.get(f"/api/v1/projects/{slug}").json()

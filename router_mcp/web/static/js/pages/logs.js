@@ -9,7 +9,7 @@
 
 import { api, ApiError, query } from '../core/api.js';
 import { el, row, clear, toast } from '../core/dom.js';
-import { costCell, count, localTime, money, timeZoneLabel, tokens, duration } from '../core/format.js';
+import { costCell, count, localTime, money, rub, timeZoneLabel, tokens, duration } from '../core/format.js';
 import { SIDE_LABEL, fullUrl, runImages, thumbUrl } from '../core/media.js';
 import { idempotencyKey, start, watch } from '../core/runs.js';
 import { readParams, writeParams } from '../core/state.js';
@@ -38,6 +38,11 @@ const apiParams = (f) => toApiParams(f);
 function costMismatch(r) {
   const provider = r.provider_cost_usd;
   if (!provider || provider <= 0) return false;
+  // A rouble provider names the upstream dollar price and debits roubles: the
+  // two figures are in different units and are not compared.
+  if (r.cost_currency === 'RUB') return false;
+  // Booked through a factor: the sum differs from the provider's by design.
+  if (r.pricing_mode === 'provider_factor') return false;
   if (r.cost_source === 'provider' || r.cost_source === 'provider_notional'
       || r.cost_source === 'amortized') return false;
   return Math.abs((r.cost_usd || 0) - provider) > Math.max(0.0001, 0.02 * provider);
@@ -209,6 +214,14 @@ function logRow(r) {
     ...tokenCells(r),
     { node: (() => {
         const cell = costCell(r.cost_usd, r.cost_source, labels);
+        if (r.cost_rub != null) {
+          cell.appendChild(el('span', ' · ' + rub(r.cost_rub), {
+            className: 'muted',
+            title: r.cost_currency === 'RUB'
+              ? 'Поставщик считает в рублях; доллары слева получены по курсу дня'
+              : 'В рублях по курсу Банка России на день запроса',
+          }));
+        }
         if (costMismatch(r)) {
           cell.appendChild(el('span', ' ≠', {
             className: 'err',

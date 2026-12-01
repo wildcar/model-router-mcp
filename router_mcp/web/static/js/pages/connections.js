@@ -69,6 +69,80 @@ function probeCell(providerId) {
   return cell;
 }
 
+// What a run through this provider is counted in. Dollars with no factor is
+// every built-in provider, so that case stays quiet.
+function moneyCell(provider) {
+  const rouble = provider.currency === 'RUB';
+  const factor = provider.cost_factor;
+  const parts = [rouble ? 'рубли' : 'доллары'];
+  if (factor !== null && factor !== undefined) {
+    parts.push(`множитель ${Number(factor).toLocaleString('ru-RU')}`);
+  }
+  return {
+    text: parts.join(', '),
+    className: rouble || parts.length > 1 ? '' : 'muted',
+    title: rouble
+      ? 'Ставки моделей этого поставщика записаны в рублях'
+      : 'Ставки моделей этого поставщика записаны в долларах',
+  };
+}
+
+// --- the dollar in roubles --------------------------------------------------
+function renderFx(fx) {
+  const current = fx.current;
+  $('fx-current').textContent = current
+    ? `${Number(current.usd_rub).toLocaleString('ru-RU', { minimumFractionDigits: 4 })} ₽`
+    : 'курса нет';
+  const notes = [];
+  if (current) {
+    notes.push(`на ${current.date}`);
+    notes.push(current.source === 'manual' ? 'задан вручную' : 'Банк России');
+    if (fx.stale) notes.push(`ему ${fx.age_days} дн., пора обновить`);
+  } else {
+    notes.push('расход в рублях не считается, лимиты проектов не работают');
+  }
+  if (fx.source === 'off') notes.push('запросы к банку выключены (FX_SOURCE=off)');
+  if (fx.last_error) notes.push(`последнее чтение не удалось: ${fx.last_error}`);
+  $('fx-note').textContent = notes.join(' · ');
+  $('fx-note').className = !current || fx.stale || fx.last_error ? 'hint warn' : 'hint';
+  $('fx-refresh').disabled = fx.source === 'off';
+}
+
+async function loadFx() {
+  renderFx(await api('/fx'));
+}
+
+$('fx-refresh').addEventListener('click', async () => {
+  const button = $('fx-refresh');
+  button.disabled = true;
+  try {
+    const fx = await api('/fx/refresh', { method: 'POST' });
+    renderFx(fx);
+    toast(fx.error ? fx.error : 'Курс обновлён', Boolean(fx.error));
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('fx-set').addEventListener('click', async () => {
+  const value = Number($('fx-value').value);
+  if (!value) {
+    toast('Введите курс: сколько рублей стоит доллар', true);
+    return;
+  }
+  try {
+    const body = { usd_rub: value };
+    if ($('fx-date').value) body.date = $('fx-date').value;
+    renderFx(await api('/fx', { method: 'PUT', body }));
+    $('fx-value').value = '';
+    toast('Курс задан');
+  } catch (error) {
+    toast(error.message, true);
+  }
+});
+
 async function probeOne(providerId) {
   try {
     const result = await api(`/providers/${providerId}/probe?force=true`, { method: 'POST' });
@@ -96,6 +170,7 @@ async function load() {
           ? 'Запросы к нему не покидают вашу сеть'
           : 'Запросы уходят за пределы вашей сети',
       },
+      moneyCell(provider),
       (provider.tasks || provider.modalities).join(', ') || '—',
       { text: modelsBy[provider.id] ?? 0, className: 'num' },
     ]);
@@ -162,6 +237,8 @@ function resetForm() {
   $('row-id').readOnly = false;
   $('row-perimeter').value = 'internal';
   $('row-scope').value = '';
+  $('row-currency').value = 'USD';
+  $('row-factor').value = '';
   $('row-legend').textContent = 'Новое подключение';
   $('row-save').textContent = 'Добавить';
   $('row-cancel').hidden = true;
@@ -176,6 +253,8 @@ function startEdit(provider) {
   $('row-url').value = provider.base_url || '';
   $('row-perimeter').value = provider.perimeter || 'external';
   $('row-scope').value = provider.catalog_scope || '';
+  $('row-currency').value = provider.currency || 'USD';
+  $('row-factor').value = provider.cost_factor ?? '';
   $('row-legend').textContent = `Подключение ${provider.id}`;
   $('row-save').textContent = 'Сохранить';
   $('row-cancel').hidden = false;
@@ -196,6 +275,9 @@ async function saveRow() {
     display_name: $('row-name').value.trim(),
     base_url: $('row-url').value.trim(),
     perimeter: $('row-perimeter').value,
+    currency: $('row-currency').value,
+    // An emptied field takes the factor off: null is a value here.
+    cost_factor: $('row-factor').value.trim() === '' ? null : Number($('row-factor').value),
   };
   if ($('row-scope').value) body.catalog_scope = $('row-scope').value;
   const id = $('row-id').value.trim();
@@ -377,6 +459,8 @@ $('copy-snippet').addEventListener('click', () => {
   navigator.clipboard?.writeText($('mcp-snippet').textContent);
   toast('Фрагмент скопирован');
 });
+
+loadFx().catch((error) => toast(`Не удалось прочитать курс: ${error.message}`, true));
 
 load()
   .then(() => { if (readParams().tab === 'mcp') showTab('mcp'); })

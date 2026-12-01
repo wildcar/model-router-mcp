@@ -15,7 +15,7 @@
 
 import { api } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
-import { count as groupDigits, localTime } from '../core/format.js';
+import { count as groupDigits, localTime, rub } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
 
 const $ = (id) => document.getElementById(id);
@@ -49,6 +49,23 @@ function statusCell(project) {
   return { text: word, className: cls };
 }
 
+// Spent this month, and out of how much when there is a limit. Red once the
+// limit is spent: from then on the project's paid models answer limit_exceeded.
+function spendCell(spend) {
+  if (!spend) return { text: '—', className: 'num muted' };
+  const limited = spend.limit_rub !== null && spend.limit_rub !== undefined;
+  const text = limited
+    ? `${rub(spend.spent_rub)} из ${rub(spend.limit_rub)}`
+    : rub(spend.spent_rub);
+  const over = limited && spend.spent_rub >= spend.limit_rub;
+  return {
+    text,
+    className: over ? 'num err' : (spend.spent_rub ? 'num' : 'num muted'),
+    title: `с ${spend.period_start} по ${spend.period_end}`
+      + (over ? '; лимит израсходован, платные модели отвечают limit_exceeded' : ''),
+  };
+}
+
 // --- the list ---------------------------------------------------------------
 function renderList() {
   const body = document.querySelector('#projects tbody');
@@ -61,6 +78,7 @@ function renderList() {
       // The console holds the whole registry; a number here would be wrong.
       { text: project.all_models ? 'все' : project.models, className: 'num' },
       { text: project.all_models ? '—' : project.tokens, className: 'num' },
+      spendCell(project.spend),
       { text: when(project.last_used_at), className: project.last_used_at ? '' : 'muted' },
     ]);
     if (card && card.project.id === project.id) tr.classList.add('selected');
@@ -181,6 +199,29 @@ function recordBlock(project) {
       { className: 'under' }));
   }
 
+  // Money: how much the project may spend in a month and when to write to it.
+  // As text: a limit of zero is a real limit, and the number 0 would read as
+  // «не задано» to anything that tests the value for truth.
+  const limit = textInput(
+    project.limit_rub === null || project.limit_rub === undefined
+      ? '' : String(project.limit_rub),
+    'number');
+  limit.min = '0';
+  limit.step = 'any';
+  const thresholds = textInput((project.alert_thresholds || []).join(', '));
+  thresholds.placeholder = '80, 100';
+  if (!builtIn) {
+    const money = el('div', undefined, { className: 'row fields' });
+    money.appendChild(field('Лимит в месяц, ₽', limit,
+      'Пусто: без лимита. Ноль: только локальные модели, за которые плата не берётся. '
+      + 'Месяц календарный, по времени UTC.'));
+    money.appendChild(field('Пороги писем, %', thresholds,
+      'Доли лимита, при которых проект получает письмо на почту для связи, '
+      + 'а вы получаете оповещение. Пусто: писем нет.'));
+    block.appendChild(money);
+    block.appendChild(spendLine());
+  }
+
   if (!builtIn) {
     const third = el('div', undefined, { className: 'row fields' });
     third.appendChild(field('Сайт приложения', appUrl,
@@ -202,7 +243,13 @@ function recordBlock(project) {
           app_name: appName.value || null,
           expires_at: expires.value || null,
           perimeter_only: perimeter.checked,
+          limit_rub: String(limit.value).trim() === '' ? null : Number(limit.value),
+          alert_thresholds: thresholds.value.split(/[\s,;]+/).filter(Boolean).map(Number),
         });
+        if (body.alert_thresholds.some((n) => !Number.isInteger(n))) {
+          toast('Пороги писем: целые проценты через запятую, например 80, 100', true);
+          return;
+        }
       }
       change(
         () => api(`/projects/${project.id}`, { method: 'PATCH', body }),
@@ -214,6 +261,40 @@ function recordBlock(project) {
     { href: `/logs?project=${encodeURIComponent(project.id)}` }));
   block.appendChild(actions);
   return block;
+}
+
+// Where the project stands in its month, in words: the sums, the thresholds it
+// was already told about, and the models whose spend the limit cannot see.
+function spendLine() {
+  const box = el('div', undefined, { className: 'under' });
+  const spend = card.spend;
+  if (!spend) return box;
+  const limited = spend.limit_rub !== null && spend.limit_rub !== undefined;
+  let text = `С ${spend.period_start} по ${spend.period_end} потрачено ${rub(spend.spent_rub)}`;
+  if (limited) {
+    text += ` из ${rub(spend.limit_rub)}, осталось ${rub(spend.limit_left_rub)}.`;
+    if (spend.spent_rub >= spend.limit_rub) {
+      text += ' Лимит израсходован: платные модели отвечают limit_exceeded, '
+        + 'локальные бесплатные работают.';
+    }
+  } else {
+    text += '.';
+  }
+  box.appendChild(el('div', text,
+    { className: limited && spend.spent_rub >= spend.limit_rub ? 'warn' : '' }));
+  if (card.alerts?.length) {
+    const told = card.alerts.map((a) => `${a.threshold}% (${when(a.sent_at)})`).join(', ');
+    box.appendChild(el('div', `Письма о порогах в этом месяце: ${told}.`));
+  }
+  if (card.unfactored?.length) {
+    const names = card.unfactored.map((m) => m.model_id).join(', ');
+    box.appendChild(el('div',
+      `Расход по этим моделям в лимит не попадает: ${names}. Их подключение считает `
+      + 'в рублях, а множителя нет ни у модели, ни у подключения. Задайте множитель '
+      + 'в карточке модели.',
+      { className: 'warn' }));
+  }
+  return box;
 }
 
 function tokensBlock(project) {

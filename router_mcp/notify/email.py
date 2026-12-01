@@ -51,11 +51,13 @@ class EmailChannel:
             "detail": f"адресов: {len(self._recipients)} · {self._host}:{self._port}",
         }
 
-    def _send_blocking(self, subject: str, body: str) -> None:
+    def _send_blocking(
+        self, subject: str, body: str, recipients: list[str] | None = None
+    ) -> None:
         msg = EmailMessage()
         msg["Subject"] = subject
         msg["From"] = self._sender
-        msg["To"] = ", ".join(self._recipients)
+        msg["To"] = ", ".join(recipients if recipients is not None else self._recipients)
         msg.set_content(body)
         with self._smtp_factory(self._host, self._port, timeout=self._timeout) as smtp:
             if self._starttls:
@@ -71,6 +73,13 @@ class EmailChannel:
 
     async def send(self, subject: str, lines: list[str]) -> None:
         await asyncio.to_thread(self._send_blocking, subject, "\n".join(lines))
+
+    async def send_to(self, recipient: str, subject: str, lines: list[str]) -> None:
+        """A letter to one address that is not on the operator's list: a
+        project's contact, told about its own limit (ADR-0011, wave D)."""
+        await asyncio.to_thread(
+            self._send_blocking, subject, "\n".join(lines), [recipient]
+        )
 
     async def close(self) -> None:  # pragma: no cover - nothing held open
         return None

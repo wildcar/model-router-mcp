@@ -25,7 +25,9 @@ from router_mcp.accounting.cost import (
     CostResult,
     billing_unit,
     compute_cost,
+    settle,
 )
+from router_mcp.accounting.fx import FxRates
 from router_mcp.adapters.base import (
     ProviderAdapter,
     ignored_params,
@@ -35,6 +37,7 @@ from router_mcp.adapters.base import (
 from router_mcp.blobs.store import BlobStore
 from router_mcp.domain.caller import Caller, current_caller
 from router_mcp.domain.errors import (
+    LimitExceeded,
     ModelNotAllowed,
     OutsidePerimeter,
     ModelRetired,
@@ -54,6 +57,7 @@ from router_mcp.domain.messages import (
 )
 from router_mcp.domain import progress
 from router_mcp.domain.modality import Modality
+from router_mcp.projects.limits import Budget, LimitWatch
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
 from router_mcp.storage.database import Database, RequestLogRecord
@@ -171,6 +175,25 @@ def _usable(model: RegistryModel, grant: Grant, fence: Fence) -> bool:
     return _granted(model, grant) and _inside(model, fence)
 
 
+def _costless(model: RegistryModel, outside: frozenset[str]) -> bool:
+    """A model a spent limit does not stop (ADR-0011, wave D).
+
+    Served inside the perimeter, free as a fact, priced per request and with no
+    factor. All four: the registry's zeros are not the last word on what a run
+    costs. An outside provider may name a sum of its own that is booked as
+    charged (a CLI engine outside a subscription), a subscription row is
+    amortized whatever its rates say, and a factor turns a reported sum into
+    money. A row whose price is merely unknown is not free either: its zeros
+    are a gap. `outside` is every provider not marked `internal`.
+    """
+    return (
+        model.service_provider_id not in outside
+        and model.is_free
+        and model.cost_factor is None
+        and model.pricing_mode == "per_request"
+    )
+
+
 # Failures that mean "this model cannot serve the request" — the only ones a
 # fallback policy retries. A refusal, a malformed prompt or a truncated answer
 # would fail the same way on any model, so those are left to the caller.
@@ -243,8 +266,16 @@ class ModelRouter:
         blobs: BlobStore,
         defaults: dict[Modality, str | None] | None = None,
         notifier: "Notifier | None" = None,
+        fx: FxRates | None = None,
+        limits: LimitWatch | None = None,
     ) -> None:
         self._db = db
+        # The rate a run is booked at, and the month's spend against a
+        # project's limit. Both have a working default so that a router built
+        # bare (the tests) still books roubles from a stored rate and still
+        # refuses past a limit; bootstrap passes the configured ones.
+        self._fx = fx or FxRates(db, source="off")
+        self._limits = limits or LimitWatch(db, notifier)
         self._registry = registry
         self._adapters = adapters
         self._blobs = blobs
@@ -275,6 +306,17 @@ class ModelRouter:
         # ladder — is bounded by it, so no branch can step outside (ADR-0011).
         grant = await self.grant()
         fence = await self.fence()
+        # The month's spend against the limit, for a project that has one. With
+        # the limit spent, what the scan and the ladder may range over shrinks
+        # to the rows that cannot cost money: local models have no limit.
+        budget = await self.budget()
+        spent = budget is not None and budget.exhausted
+        outside = (
+            frozenset(await self._db.get_external_provider_ids()) if spent else frozenset()
+        )
+        open_grant = (
+            await self._free_grant(request, grant, fence, outside) if spent else grant
+        )
         attempts: list[Attempt] = []
         reference: RegistryModel | None = None
         first_reason: str | None = None
@@ -289,6 +331,20 @@ class ModelRouter:
                 # Likewise before the policy: stepping to a neighbour would
                 # hide that the request was about to leave the perimeter.
                 raise self._outside(model.model_id, model.service_provider_id)
+            if spent and model is not None and not _costless(model, outside):
+                # The same id may be served free from inside as well, and a
+                # caller cannot name the provider of a pinned id: the free row
+                # is then the one it gets, as an inside row is for the
+                # perimeter. With none, the refusal comes before the policy: a
+                # cheaper neighbour is still money the project no longer has,
+                # and a free one is a different model than the caller named.
+                twin = await self._free_twin(model.model_id, grant, fence, outside)
+                if twin is None:
+                    assert budget is not None
+                    raise self._limit_exceeded(
+                        budget, model.model_id, model.service_provider_id
+                    )
+                model = twin
             reference = model
             if model is not None and not model.supports(request.task):
                 # A task mismatch is a caller mistake, not a dead model:
@@ -308,10 +364,18 @@ class ModelRouter:
                 first_reason = problem.reason
         else:
             model = await self._pick_by_hints(
-                request, enabled, grant, fence, allow_sync=allow_sync
+                request, enabled, open_grant, fence, allow_sync=allow_sync
             )
             if model is None:
                 held, inside = await self._grant_covers(request, grant, fence)
+                if spent and held and inside and not open_grant:
+                    # It holds models for the task and every one it could
+                    # reach costs money. With a free one that is merely
+                    # switched off the answer below is about the provider.
+                    assert budget is not None
+                    raise self._limit_exceeded(
+                        budget, None, request.provider_hint, task=request.task.value
+                    )
                 if grant is not None and not held:
                     # Not an outage: nothing this project holds can do the
                     # task (on the provider it named), and only the operator
@@ -337,7 +401,7 @@ class ModelRouter:
             if request.model_id:
                 exclude.add(request.model_id)
             for sub in await self._substitutes(
-                request, reference, policy, exclude, grant, fence,
+                request, reference, policy, exclude, open_grant, fence,
                 allow_sync=allow_sync,
             ):
                 attempts.append(
@@ -398,6 +462,81 @@ class ModelRouter:
         if caller is None or not caller.perimeter_only:
             return NO_FENCE
         return frozenset(await self._db.get_external_provider_ids())
+
+    async def budget(self, caller: Caller | None = None) -> Budget | None:
+        """Where the current caller stands against its monthly limit; None for
+        a caller that has none (the console, code inside this process, most
+        projects). One SUM over the project's rows of the month."""
+        caller = caller or current_caller()
+        if caller is None or caller.limit_rub is None:
+            return None
+        return await self._limits.budget(caller.project_id, caller.limit_rub)
+
+    async def _free_twin(
+        self, model_id: str, grant: Grant, fence: Fence, outside: frozenset[str]
+    ) -> RegistryModel | None:
+        """Another row of the same id that the caller holds and that cannot
+        cost money; a live one first."""
+        twins = [
+            row for row in await self._db.get_registry_models_by_id(model_id)
+            if _usable(row, grant, fence) and _costless(row, outside)
+        ]
+        twins.sort(key=lambda row: (not row.is_active, row.service_provider_id))
+        return twins[0] if twins else None
+
+    async def _free_grant(
+        self, request: RouterRequest, grant: Grant, fence: Fence,
+        outside: frozenset[str],
+    ) -> Grant:
+        """The caller's rows for this task that cannot cost money, as a grant.
+
+        Handed to the scan and the ladder in place of the real one while the
+        limit is spent, so neither can step onto a paid model. Read from the
+        registry's cache, never from the network.
+        """
+        pool = await self._registry.get_models(task=request.task.value, allow_sync=False)
+        return frozenset(
+            (m.service_provider_id, m.model_id)
+            for m in pool
+            if _usable(m, grant, fence) and _costless(m, outside)
+        )
+
+    @staticmethod
+    def _limit_exceeded(
+        budget: Budget,
+        model_id: str | None,
+        provider: str | None,
+        *,
+        task: str | None = None,
+    ) -> LimitExceeded:
+        limit = budget.limit_rub or 0.0
+        what = (
+            f"Project {budget.project_id!r} has spent its limit for the month: "
+            f"{budget.spent_rub:.2f} of {limit:.2f} RUB"
+        )
+        until = budget.period.next_start[:10]
+        if model_id:
+            tail = f"model {model_id!r} can cost money and is refused until {until}"
+        else:
+            where = f" on provider {provider!r}" if provider else ""
+            tail = (
+                f"it holds no free model for task {task}{where}, "
+                f"and paid ones are refused until {until}"
+            )
+        return LimitExceeded(
+            f"{what}; {tail}; ask the operator",
+            provider=provider,
+            model_id=model_id,
+            hint={
+                "kind": "limit_exceeded",
+                "project": budget.project_id,
+                "limit_rub": limit,
+                "spent_rub": round(budget.spent_rub, 4),
+                "period_end": budget.period.last_day,
+                "resets_at": budget.period.next_start,
+                "see": "get_project",
+            },
+        )
 
     async def _pinned(
         self, model_id: str, grant: Grant, fence: Fence = NO_FENCE
@@ -759,6 +898,14 @@ class ModelRouter:
         enabled = await self._db.get_enabled_provider_ids()
         grant = await self.grant()
         fence = await self.fence()
+        budget = await self.budget()
+        spent = budget is not None and budget.exhausted
+        outside = (
+            frozenset(await self._db.get_external_provider_ids()) if spent else frozenset()
+        )
+        open_grant = (
+            await self._free_grant(request, grant, fence, outside) if spent else grant
+        )
 
         requested: RegistryModel | None = None
         problem: _Problem | None = None
@@ -774,6 +921,20 @@ class ModelRouter:
                     f"модель {request.model_id!r} у поставщика за периметром, "
                     "проекту туда нельзя",
                     self._outside(requested.model_id, requested.service_provider_id),
+                )
+            elif (
+                spent
+                and requested is not None
+                and not _costless(requested, outside)
+                and await self._free_twin(requested.model_id, grant, fence, outside) is None
+            ):
+                assert budget is not None
+                problem = _Problem(
+                    "месячный лимит проекта израсходован, платная модель "
+                    f"{request.model_id!r} до {budget.period.next_start[:10]} недоступна",
+                    self._limit_exceeded(
+                        budget, requested.model_id, requested.service_provider_id
+                    ),
                 )
             elif requested is not None and not requested.supports(request.task):
                 problem = _Problem(
@@ -796,10 +957,17 @@ class ModelRouter:
 
         exclude = {request.model_id} if request.model_id else set()
         ladder = await self._ladder(
-            request, requested, policy, exclude, grant, fence, allow_sync=False
+            request, requested, policy, exclude, open_grant, fence, allow_sync=False
         )
 
         will_call = attempts[0].model if attempts else None
+        # The estimate is in the currency the provider prices in, and a row
+        # booked through a factor has no figure before the answer.
+        will_call_provider = (
+            await self._db.get_service_provider(will_call.service_provider_id)
+            if will_call is not None
+            else None
+        )
         pool_total = sum(
             1
             for m in await self._registry.get_models(
@@ -837,7 +1005,13 @@ class ModelRouter:
                 for c in ladder[:20]
             ],
             "will_call": _pair(will_call) if will_call else None,
-            "estimate": self._estimate(request, will_call),
+            "estimate": self._estimate(
+                request, will_call,
+                currency=will_call_provider.currency if will_call_provider else "USD",
+                provider_factor=(
+                    will_call_provider.cost_factor if will_call_provider else None
+                ),
+            ),
             "plan": [
                 {
                     "provider": a.model.service_provider_id,
@@ -849,16 +1023,47 @@ class ModelRouter:
         }
 
     def _estimate(
-        self, request: RouterRequest, model: RegistryModel | None
+        self,
+        request: RouterRequest,
+        model: RegistryModel | None,
+        *,
+        currency: str = "USD",
+        provider_factor: float | None = None,
     ) -> dict[str, Any]:
-        """A price before the money is spent.
+        """A price before the money is spent, in the provider's `currency`.
 
         The prompt is measured; the answer cannot be, so a fixed assumption is
         used and stated. For the modalities with no pricing method at all the
         answer is "неизвестна" — never a confident zero (§7.5).
         """
+        out = self._estimate_native(request, model, provider_factor)
+        return out | {"currency": currency}
+
+    def _estimate_native(
+        self,
+        request: RouterRequest,
+        model: RegistryModel | None,
+        provider_factor: float | None,
+    ) -> dict[str, Any]:
         if model is None:
             return {"value": None, "source": "unpriced", "assumption": None}
+        if model.cost_factor is not None or (
+            provider_factor is not None and not model.price_is_verified
+        ):
+            # Booked from what the provider reports once it has answered, so
+            # there is a method and no figure yet. Not `unpriced`: the run
+            # will have a cost.
+            # The factor itself is not printed: the dry run answers a project
+            # too, and the number is on the model's card for the operator.
+            own = model.cost_factor is not None
+            return {
+                "value": None,
+                "source": "provider" if own else "estimated",
+                "assumption": (
+                    "считается после ответа: сумма, которую назовёт поставщик, "
+                    f"умноженная на множитель {'модели' if own else 'подключения'}"
+                ),
+            }
         if model.price_is_unknown:
             return {
                 "value": None,
@@ -1156,6 +1361,10 @@ class ModelRouter:
         subscription = None
         if model.pricing_mode == "amortized_subscription" and model.subscription_id:
             subscription = await self._db.get_subscription(model.subscription_id)
+        meta = response.raw_meta or {}
+        # The provider's row says what currency its rates are in and what a
+        # sum it reports is worth; the day's rate turns one figure into two.
+        provider_row = await self._db.get_service_provider(model.service_provider_id)
         cost = compute_cost(
             model,
             request.modality,
@@ -1165,8 +1374,16 @@ class ModelRouter:
             notional=response.cost_is_notional,
             at=started_at,
             estimated=response.cost_is_estimate,
+            reported=_float_or_none(meta.get("provider_cost_usd")),
+            currency=provider_row.currency if provider_row is not None else "USD",
+            provider_factor=provider_row.cost_factor if provider_row is not None else None,
         )
-        step("cost", "cost computed", cost_usd=cost.cost_usd, cost_source=cost.cost_source)
+        rate = await self._fx.rate_on((started_at or datetime.now(timezone.utc)).date())
+        settle(cost, rate.usd_rub if rate else None, rate.date if rate else None)
+        step(
+            "cost", "cost computed", cost_usd=cost.cost_usd, cost_source=cost.cost_source,
+            cost_rub=cost.cost_rub, currency=cost.currency,
+        )
         if cost.price_factor != 1.0:
             # The rates in the breakdown are not the ones in the price table, and
             # the timeline is where an operator goes to find out why.
@@ -1176,7 +1393,6 @@ class ModelRouter:
                 price_factor=cost.price_factor,
             )
 
-        meta = response.raw_meta or {}
         finished_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         rec = RequestLogRecord(
             external_user_id=request.external_user_id,
@@ -1220,6 +1436,10 @@ class ModelRouter:
             provider_status=_last_status(http_trace),
             provider_request_id=_provider_request_id(meta),
             provider_cost_usd=_float_or_none(meta.get("provider_cost_usd")),
+            cost_rub=cost.cost_rub,
+            cost_currency=cost.currency,
+            fx_rate=cost.fx_rate,
+            fx_date=cost.fx_date,
             session_id=meta.get("session_id"),
             return_code=meta.get("return_code"),
             finished_at=finished_at,
@@ -1236,6 +1456,12 @@ class ModelRouter:
             await self._db.confirm_registry_model(
                 model.service_provider_id, model.model_id, finished_at
             )
+        # The row is written, so the month's sum includes it: was a share of
+        # the limit crossed by this request? Only for a project that has a
+        # limit and a run that cost something; never raises.
+        caller = current_caller()
+        if cost.cost_rub and request.project_id and caller is not None and caller.limit_rub:
+            await self._limits.after_spend(request.project_id)
         return DispatchResult(
             response=response,
             cost=cost,
@@ -1447,6 +1673,13 @@ class ModelRouter:
                 exc.model_id = rec.model_id
         # Only the failure that closes the run's own row reaches the operator:
         # an attempt a fallback recovered from is a line in the log, not news.
-        if self._notifier is not None and row_id is not None:
+        # A spent limit is not news either, after the first time: the threshold
+        # notice told the operator once, and a client that keeps calling would
+        # otherwise repeat it every cooldown until the month turns.
+        if (
+            self._notifier is not None
+            and row_id is not None
+            and not isinstance(exc, LimitExceeded)
+        ):
             self._notifier.failed(exc, rec, log_id)
         return log_id

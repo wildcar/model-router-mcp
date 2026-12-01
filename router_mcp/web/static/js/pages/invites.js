@@ -400,6 +400,17 @@ function applicationBlock(invite) {
   message.id = 'decision-message';
   message.placeholder = 'необязательно: слово заявителю вместе с решением';
   block.appendChild(field('Сообщение к решению', message));
+  // The administrator's alone: the applicant neither sees nor sets it. Typed
+  // here so the project has its limit before a token can be collected.
+  const limit = el('input');
+  limit.type = 'number';
+  limit.min = '0';
+  limit.step = 'any';
+  limit.id = 'decision-limit';
+  limit.placeholder = 'без лимита';
+  block.appendChild(field('Лимит в месяц при одобрении, ₽', limit,
+    'Сколько рублей проект может потратить за календарный месяц. Пусто: без лимита, '
+    + 'его можно задать позже в карточке проекта.'));
 
   const actions = el('div', undefined, { className: 'row' });
   actions.appendChild(el('button', 'Сохранить заявку', {
@@ -418,8 +429,15 @@ function applicationBlock(invite) {
         + `${application.models.length}? Токен заявитель заберёт по ссылке сам.`;
       if (!window.confirm(ask)) return;
       change(async () => {
-        const answer = await api(`/invites/${invite.id}/approve`,
-          { method: 'POST', body: { application, message: message.value || null } });
+        const typed = String(limit.value).trim();
+        const answer = await api(`/invites/${invite.id}/approve`, {
+          method: 'POST',
+          body: {
+            application,
+            message: message.value || null,
+            ...(typed === '' ? {} : { limit_rub: Number(typed) }),
+          },
+        });
         draft = null;
         return answer;
       }, `Проект ${application.project_id} создан`);

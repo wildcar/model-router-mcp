@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from router_mcp.accounting.fx import FxRates
 from router_mcp.adapters.base import ProviderAdapter
 from router_mcp.adapters.claude_api import PRICING_PAGE as anthropic_pricing_page
 from router_mcp.adapters.claude_api import ClaudeApiAdapter
@@ -33,6 +34,7 @@ from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.notify.service import Notifier, build_notifier
 from router_mcp.projects import InviteService, ProjectService
+from router_mcp.projects.limits import LimitWatch
 from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
@@ -87,6 +89,10 @@ class AppCore:
     # Who is told when a run fails. Always present; with no channel configured
     # it only counts what it would have sent, which the console shows.
     notifier: Notifier | None = None
+    # The dollar in roubles, and the month's spend against a project's limit
+    # (ADR-0011, wave D). Both always present.
+    fx: FxRates | None = None
+    limits: LimitWatch | None = None
     # When this process built its core. The console shows uptime, and a service
     # that restarted an hour ago explains a lot of otherwise odd numbers.
     started_at: float = field(default_factory=time.time)
@@ -519,9 +525,14 @@ async def build_core(settings: Settings) -> AppCore:
         Modality.STT: settings.default_stt_model,
         Modality.TTS: settings.default_tts_model,
     }
+    # Not read here: the first read is the first turn of the timer in `app.py`,
+    # so a bank that does not answer cannot hold the start back. Until it does
+    # answer, requests are booked at the last stored rate.
+    fx = FxRates(db, source=settings.fx_source, url=settings.fx_cbr_url)
+    limits = LimitWatch(db, notifier)
     router = ModelRouter(
         db=db, registry=registry, adapters=adapters, blobs=blobs, defaults=defaults,
-        notifier=notifier,
+        notifier=notifier, fx=fx, limits=limits,
     )
 
     if settings.retired_auth_token:
@@ -535,7 +546,7 @@ async def build_core(settings: Settings) -> AppCore:
             "a project token like any other. Remove it from .env."
         )
 
-    projects = ProjectService(db)
+    projects = ProjectService(db, limits)
     core = AppCore(
         settings=settings,
         db=db,
@@ -547,6 +558,8 @@ async def build_core(settings: Settings) -> AppCore:
         invites=InviteService(db, projects, notify=notifier.invite_event),
         provider_rows=provider_rows,
         notifier=notifier,
+        fx=fx,
+        limits=limits,
     )
     core.runs = RunRegistry(
         core,

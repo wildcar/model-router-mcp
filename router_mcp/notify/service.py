@@ -32,8 +32,11 @@ from router_mcp.domain.errors import NotConfigured, RouterError
 
 if TYPE_CHECKING:
     from router_mcp.config import Settings
+    from router_mcp.notify.email import EmailChannel
+    from router_mcp.projects.limits import Budget
     from router_mcp.registry.pins import PinState
     from router_mcp.storage.database import RequestLogRecord
+    from router_mcp.storage.projects import ProjectRecord
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,15 @@ PINS_LOST = "pinned_hosts_gone"
 # Not a failure at all: an invitation that waits for the administrator
 # (projects/invites). Under a code for the same reason.
 INVITE_EVENT = "invite_event"
+# Not a failure either: a project's spend crossed a share of its monthly limit
+# (projects/limits). The operator hears it once per threshold and period.
+LIMIT_THRESHOLD = "limit_threshold"
+
+
+def _rub(value: float) -> str:
+    """`12 345,60 ₽`, the way a Russian reader writes money."""
+    whole, cents = f"{value:,.2f}".split(".")
+    return f"{whole.replace(',', ' ')},{cents} ₽"
 
 
 class Channel(Protocol):
@@ -124,8 +136,13 @@ class Notifier:
         base_url: str | None = None,
         service_name: str = "model-router",
         clock=time.monotonic,
+        mailer: "EmailChannel | None" = None,
     ) -> None:
         self._channels = list(channels)
+        # Letters to somebody who is not the operator: a project's contact
+        # address. Present whenever an SMTP server is configured, whether or
+        # not the operator takes his own notices by mail.
+        self._mailer = mailer
         self._muted_codes = set(muted_codes or ())
         self._muted_apps = set(muted_apps or ())
         self._muted_users = set(muted_users or ())
@@ -151,6 +168,8 @@ class Notifier:
         return {
             "enabled": self.enabled,
             "channels": [channel.describe() for channel in self._channels],
+            # Whether a project can be written to at all (its limit thresholds).
+            "project_letters": self._mailer is not None,
             "muted_codes": sorted(self._muted_codes),
             "muted_apps": sorted(self._muted_apps),
             "muted_users": sorted(self._muted_users),
@@ -382,6 +401,116 @@ class Notifier:
         else:
             self._note(failure, "sent")
 
+    # -- a share of a project's limit is spent --------------------------------------
+
+    def limit_threshold(self, project: "ProjectRecord", threshold: int, budget: "Budget") -> None:
+        """Called once per threshold, period and limit. Never raises.
+
+        Two addressees. The project's contact gets a letter, when there is an
+        SMTP server and an address. The operator gets a notice on the usual
+        channels, which also says whether the letter could be sent: he is the
+        one who raises a limit, and the one to pass the news on by hand when
+        the service could not.
+        """
+        try:
+            failure = Failure(
+                code=LIMIT_THRESHOLD, type_name="", message="", log_id=0,
+                provider=project.id, model_id=str(threshold), project=project.id,
+                at=datetime.now(timezone.utc),
+            )
+            task = asyncio.get_running_loop().create_task(
+                self._deliver_limit(failure, project, threshold, budget)
+            )
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        except Exception:  # pragma: no cover - a paid run must never pay for this
+            logger.warning("Notifier failed to schedule a limit notice", exc_info=True)
+
+    def render_limit_letter(
+        self, project: "ProjectRecord", threshold: int, budget: "Budget"
+    ) -> tuple[str, list[str]]:
+        """The letter a project's contact reads. Nothing about the installation
+        beyond its name: whoever reads it already knows where the service is."""
+        limit = budget.limit_rub or 0.0
+        period = budget.period
+        sums = (
+            f"Потрачено {_rub(budget.spent_rub)} из {_rub(limit)} "
+            f"за период с {period.first_day} по {period.last_day}."
+        )
+        resets = period.next_start[:10]
+        if budget.exhausted:
+            subject = f"[{self._service}] проект {project.id}: месячный лимит израсходован"
+            lines = [
+                f"Проект «{project.name}» ({project.id}) израсходовал месячный лимит.",
+                sums,
+                f"Платные модели до {resets} отвечают ошибкой limit_exceeded. "
+                "Локальные модели, за которые плата не берётся, работают как раньше.",
+                "Чтобы поднять лимит, напишите администратору сервиса.",
+            ]
+        else:
+            subject = (
+                f"[{self._service}] проект {project.id}: израсходовано "
+                f"{threshold}% месячного лимита"
+            )
+            lines = [
+                f"Проект «{project.name}» ({project.id}) израсходовал {threshold}% "
+                "месячного лимита.",
+                sums,
+                f"Когда лимит закончится, платные модели до {resets} будут отвечать "
+                "ошибкой limit_exceeded. Локальные модели, за которые плата не "
+                "берётся, продолжат работать.",
+                "Если лимита не хватит, напишите администратору сервиса заранее.",
+            ]
+        return subject, lines
+
+    def render_limit_notice(
+        self, project: "ProjectRecord", threshold: int, budget: "Budget", letter: str
+    ) -> tuple[str, list[str]]:
+        limit = budget.limit_rub or 0.0
+        share = "лимит израсходован" if budget.exhausted else f"{threshold}% лимита"
+        lines = [
+            f"💰 {self._service}: {LIMIT_THRESHOLD}",
+            f"проект {project.id} · {share}",
+            f"Потрачено {_rub(budget.spent_rub)} из {_rub(limit)}, "
+            f"период до {budget.period.last_day}.",
+            letter,
+        ]
+        if self._base_url:
+            lines.append(f"Лимит правится в карточке проекта: {self._base_url}/projects")
+        return f"[{self._service}] {LIMIT_THRESHOLD} · {project.id} · {share}", lines
+
+    async def _deliver_limit(
+        self, failure: Failure, project: "ProjectRecord", threshold: int, budget: "Budget"
+    ) -> None:
+        # The letter first: the operator's notice reports what became of it.
+        if not project.contact_email:
+            letter = "Письмо проекту не отправлено: у проекта нет адреса."
+        elif self._mailer is None:
+            letter = "Письмо проекту не отправлено: почтовый сервер не настроен."
+        else:
+            subject, lines = self.render_limit_letter(project, threshold, budget)
+            try:
+                await self._mailer.send_to(project.contact_email, subject, lines)
+                letter = f"Письмо проекту отправлено на {project.contact_email}."
+            except Exception as exc:
+                logger.warning("Limit letter to project %s failed: %s", project.id, exc)
+                letter = (
+                    f"Письмо проекту на {project.contact_email} не ушло: "
+                    f"{type(exc).__name__}: {exc}"[:300]
+                )
+        if not self._channels:
+            self._note(failure, "no_channels", letter)
+            return
+        if LIMIT_THRESHOLD in self._muted_codes:
+            self._note(failure, "muted_code", letter)
+            return
+        subject, lines = self.render_limit_notice(project, threshold, budget, letter)
+        failed = [r for r in await self._broadcast(subject, lines) if r["status"] != "ok"]
+        if failed:
+            self._note(failure, "failed", "; ".join(f"{r['channel']}: {r['detail']}" for r in failed))
+        else:
+            self._note(failure, "sent", letter)
+
     async def send_test(self) -> list[dict[str, Any]]:
         """A message that proves the channels work, with the filters spelled out."""
         if not self._channels:
@@ -428,10 +557,13 @@ def build_notifier(settings: "Settings") -> Notifier:
             api_base=settings.notify_telegram_api_base,
         ))
     recipients = settings.notify_recipients()
-    if recipients and settings.notify_smtp_host:
+    mailer = None
+    if settings.notify_smtp_host:
         from router_mcp.notify.email import EmailChannel
 
-        channels.append(EmailChannel(
+        # One object for both jobs: the operator's notices go to its own list
+        # (when there is one), a project's letter to the address passed in.
+        mailer = EmailChannel(
             recipients,
             host=settings.notify_smtp_host,
             port=settings.notify_smtp_port,
@@ -439,7 +571,9 @@ def build_notifier(settings: "Settings") -> Notifier:
             password=settings.notify_smtp_password,
             starttls=settings.notify_smtp_starttls,
             sender=settings.notify_email_from,
-        ))
+        )
+        if recipients:
+            channels.append(mailer)
     return Notifier(
         channels,
         muted_codes=settings.notify_muted_codes(),
@@ -448,4 +582,5 @@ def build_notifier(settings: "Settings") -> Notifier:
         cooldown_seconds=settings.notify_cooldown_seconds,
         base_url=settings.self_app_url,
         service_name=settings.self_app_name,
+        mailer=mailer,
     )

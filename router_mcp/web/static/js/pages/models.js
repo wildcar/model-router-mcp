@@ -398,6 +398,56 @@ function defaultParamsField(model) {
   return box;
 }
 
+// What the provider's own sum for a run of this model is multiplied by. For a
+// gateway that names the upstream dollar price and debits something else, and
+// at a different ratio per model (BotHub, ADR-0011).
+function costFactorField(model, connection) {
+  const box = el('div', undefined, { className: 'input-map' });
+  box.appendChild(el('h3', 'Множитель к сумме поставщика'));
+  const unit = connection.currency === 'RUB' ? 'рублях' : 'долларах';
+  const noDefault = connection.cost_factor === null || connection.cost_factor === undefined;
+  let fallback;
+  if (!noDefault) {
+    const shown = Number(connection.cost_factor).toLocaleString('ru-RU');
+    fallback = 'Без своего берётся множитель подключения, ' + shown
+      + ', и расход помечается как оценка.';
+  } else if (connection.currency === 'RUB') {
+    fallback = 'У подключения запасного множителя нет: без своего стоимость запросов '
+      + 'к этой модели останется неизвестной и в лимит проекта не попадёт.';
+  } else {
+    fallback = 'У подключения запасного множителя нет: без своего записывается сумма '
+      + 'из ответа как есть, с пометкой оценки.';
+  }
+  box.appendChild(el('p',
+    'Шлюз в ответе называет цену первоисточника в долларах, а списывает своё. '
+    + 'Сумма из ответа умножается на это число и записывается в ' + unit
+    + ' как списание поставщика. Число берётся из выписки: списанная сумма одного '
+    + 'запроса, делённая на usage.cost того же запроса. ' + fallback,
+    { className: 'hint' }));
+  const wrap = el('label', undefined, { className: 'price-field' });
+  const input = el('input', undefined, { id: 'edit-cost-factor' });
+  input.type = 'number';
+  input.min = '0';
+  input.step = 'any';
+  input.placeholder = 'не задан';
+  input.value = model.cost_factor ?? '';
+  wrap.appendChild(input);
+  box.appendChild(wrap);
+  return box;
+}
+
+// Undefined when the field was not drawn; null when it was emptied, which
+// takes the factor off the row.
+function readCostFactor() {
+  const field = $('edit-cost-factor');
+  if (!field) return undefined;
+  const text = field.value.trim();
+  if (!text) return null;
+  const value = Number(text);
+  if (!(value > 0)) throw new Error('Множитель: число больше нуля');
+  return value;
+}
+
 function readDefaultParams() {
   const field = $('edit-default-params');
   if (!field) return null;
@@ -593,6 +643,7 @@ function select(model) {
   if (model.service_provider === 'openrouter') card.appendChild(providerRoutingField(model));
   const connection = (caps?.providers || []).find((p) => p.id === model.service_provider);
   if (connection?.adapter === 'openai-compat') card.appendChild(defaultParamsField(model));
+  if (connection?.adapter === 'openai-compat') card.appendChild(costFactorField(model, connection));
   card.appendChild(descriptionField(model));
 
   const origin = caps.labels.price_source_kinds[model.price_source_kind];
@@ -781,6 +832,7 @@ async function save(model) {
   const extra = readExtraParams();
   const routing = readProviderRouting();
   const defaults = readDefaultParams();
+  const factor = readCostFactor();
   const schedule = readPriceSchedule(model);
   const descriptionBox = $('edit-description');
   if (!confirmJump('Промпт', model.prompt_price * 1e6, prompt)) return;
@@ -801,6 +853,8 @@ async function save(model) {
       ...(routing === null ? {} : { provider_routing: routing }),
       // Only when drawn (connections made in the console); empty clears it.
       ...(defaults === null ? {} : { default_params: defaults }),
+      // Only when drawn; an emptied field sends null, which clears the factor.
+      ...(factor === undefined ? {} : { cost_factor: factor }),
       // Only when the field was drawn; an empty field clears the text.
       ...(descriptionBox ? { description: descriptionBox.value.trim() } : {}),
       // Same rule as the roles: only when the operator could see the field, and

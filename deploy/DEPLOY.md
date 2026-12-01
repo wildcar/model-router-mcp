@@ -215,5 +215,10 @@ The htpasswd file must be readable by `modelrouter` (it is `644` by default).
   won't see `keeper`'s OAuth (`~/.codex`, `~/.claude`). Grant the service user a
   readable auth copy (`CODEX_AUTH_PATH`) or run those via `keeper`. The Codex
   refresh token is single-use — use a dedicated `auth.json` (see ADR-0002 notes).
+- **The dollar rate.** With `FX_SOURCE=cbr` (the default) the service makes one
+  outbound GET to `www.cbr.ru` right after start and every six hours. A host
+  that cannot or must not reach it runs with `FX_SOURCE=off`, and the operator
+  types the rate on «Подключения». Without a rate a dollar request has no rouble
+  figure and does not count toward a project's limit.
 - Port `8088` must be free (`ss -ltnp`); if you change it, update both the unit
   (re-run `install.sh` with `PORT=`) and `nginx-model-router.conf`.

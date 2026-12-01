@@ -52,6 +52,13 @@ class ServiceProviderRecord:
     # `full` or `browse` (ADR-0008), for a provider that is a row: the adapter
     # class cannot say it, one class serves a market and a single local server.
     catalog_scope: str = "full"
+    # What the provider prices in (ADR-0011, wave D): the registry rates of its
+    # rows and the arithmetic on them are in this currency.
+    currency: str = "USD"
+    # What a sum the provider reports (`usage.cost`) is multiplied by to get
+    # its real debit, in `currency`. The default for rows that carry no factor
+    # of their own; None when nobody measured one.
+    cost_factor: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +70,8 @@ class ServiceProviderRecord:
             "pricing_url": self.pricing_url,
             "perimeter": self.perimeter,
             "catalog_scope": self.catalog_scope,
+            "currency": self.currency,
+            "cost_factor": self.cost_factor,
             "created_at": self.created_at,
         }
 
@@ -71,6 +80,7 @@ class ServiceProviderRecord:
 # in the console, served by one `OpenAICompatAdapter` instance per row.
 ROW_ADAPTER = "openai-compat"
 PERIMETERS = ("internal", "external")
+CURRENCIES = ("USD", "RUB")
 
 
 def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
@@ -84,6 +94,10 @@ def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
         pricing_url=r["pricing_url"],
         perimeter=_col(r, "perimeter") or "external",
         catalog_scope=_col(r, "catalog_scope") or "full",
+        # Anything that is not a known currency reads as dollars: the rates of
+        # every row written before the column existed are dollar rates.
+        currency=(_col(r, "currency") if _col(r, "currency") in CURRENCIES else "USD"),
+        cost_factor=_col(r, "cost_factor"),
     )
 
 
@@ -168,6 +182,16 @@ class RequestLogRecord:
     # `cost_usd`, and the difference is how a stale or incomplete registry
     # price gets noticed (§7.4) — twice already, in fact.
     provider_cost_usd: float | None = None
+    # Wave D of ADR-0011. `cost_rub` is what a project's limit is counted in:
+    # the native figure of a rouble provider, the dollar figure at the day's
+    # rate otherwise. Null where there is nothing to state: no rate known, an
+    # unpriced or failed run, a row from before the column.
+    cost_rub: float | None = None
+    # The currency the provider priced this run in; the other figure on the
+    # row was derived from it with `fx_rate`, the rate set for `fx_date`.
+    cost_currency: str | None = None
+    fx_rate: float | None = None
+    fx_date: str | None = None
     session_id: str | None = None  # CLI engines
     return_code: int | None = None  # CLI engines
     plan_json: str | None = None  # routing plan, for replaying the timeline
@@ -180,6 +204,7 @@ class UsageRow:
     requests: int
     total_tokens: int
     total_cost_usd: float
+    total_cost_rub: float = 0.0
 
 
 def _col(row: aiosqlite.Row, name: str, default: Any = None) -> Any:
@@ -244,7 +269,7 @@ def _model_to_row(m: RegistryModel) -> dict[str, Any]:
         # traffic, and a catalog sync writing this row must not touch it. It is
         # set by `confirm_registry_model` alone.
         #
-        # `input_map`, `extra_params` and `price_schedule` are absent for the same
+        # `input_map`, `extra_params`, `cost_factor` and `price_schedule` are absent for the same
         # reason, one step further: only a human knows that `garm_img` is the
         # garment, that this upscaler's `scale` is worth exposing, or that the
         # rate doubles between 01:00 and 04:00 UTC — no catalog publishes any of
@@ -304,6 +329,7 @@ def _row_to_model(row: aiosqlite.Row) -> RegistryModel:
         confirmed_at=_col(row, "confirmed_at"),
         input_map=_json_map(_col(row, "input_map")),
         default_params=_json_object(_col(row, "default_params")),
+        cost_factor=_col(row, "cost_factor"),
         extra_params=tuple(
             part.strip()
             for part in str(_col(row, "extra_params") or "").split(",")
@@ -407,7 +433,20 @@ class Database(ProjectTables, InviteTables):
                     perimeter TEXT NOT NULL DEFAULT 'external',
                     -- full | browse, for a row-defined provider (ADR-0008).
                     catalog_scope TEXT NOT NULL DEFAULT 'full',
+                    -- USD | RUB: what its registry rates are counted in.
+                    currency TEXT NOT NULL DEFAULT 'USD',
+                    -- Default multiplier on a provider-reported sum; NULL = none.
+                    cost_factor REAL,
                     created_at DATETIME NOT NULL
+                );
+
+                -- The dollar in roubles, one row per date the rate is set for
+                -- (ADR-0011, wave D). `source` is 'cbr' or 'manual'.
+                CREATE TABLE IF NOT EXISTS fx_rates (
+                    date TEXT PRIMARY KEY,
+                    usd_rub REAL NOT NULL,
+                    source TEXT NOT NULL,
+                    fetched_at DATETIME NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -465,6 +504,10 @@ class Database(ProjectTables, InviteTables):
                     -- JSON object merged into the provider payload underneath
                     -- whatever the caller sent. Human-only.
                     default_params TEXT NOT NULL DEFAULT '{}',
+                    -- What this model's provider-reported sum is multiplied by
+                    -- to get the real debit, in the provider's currency.
+                    -- Human-only, read off a statement line; NULL = none.
+                    cost_factor REAL,
                     -- Comma-joined parameter names this model accepts on top of
                     -- the adapter's declared set. An allowlist, never a
                     -- passthrough; also human-only.
@@ -535,6 +578,10 @@ class Database(ProjectTables, InviteTables):
                     provider_status INTEGER,
                     provider_request_id TEXT,
                     provider_cost_usd REAL,
+                    cost_rub REAL,
+                    cost_currency TEXT,
+                    fx_rate REAL,
+                    fx_date TEXT,
                     session_id TEXT,
                     return_code INTEGER,
                     plan_json TEXT,
@@ -578,6 +625,10 @@ class Database(ProjectTables, InviteTables):
         # filters by project the way it used to filter by application.
         "CREATE INDEX IF NOT EXISTS idx_request_logs_project "
         "ON request_logs(project_id, id DESC)",
+        # The month's spend of one project is summed before every request of a
+        # project that has a limit.
+        "CREATE INDEX IF NOT EXISTS idx_request_logs_project_time "
+        "ON request_logs(project_id, created_at)",
         # Not on request_logs, but it belongs in this batch rather than in the
         # CREATE TABLE script: on a deployed database the column it covers only
         # appears during `_add_missing_columns`, which runs after that script.
@@ -602,11 +653,22 @@ class Database(ProjectTables, InviteTables):
             # `internal` on the same start.
             "perimeter": "TEXT NOT NULL DEFAULT 'external'",
             "catalog_scope": "TEXT NOT NULL DEFAULT 'full'",
+            # Wave D. Every rate typed or synced so far is a dollar rate.
+            "currency": "TEXT NOT NULL DEFAULT 'USD'",
+            "cost_factor": "REAL",
         },
-        # Off on every existing project: none of them was restricted before the
-        # flag existed, and turning it on is an operator's decision.
-        "projects": {"perimeter_only": "BOOLEAN NOT NULL DEFAULT 0"},
+        "projects": {
+            # Off on every existing project: none of them was restricted before
+            # the flag existed, and turning it on is an operator's decision.
+            "perimeter_only": "BOOLEAN NOT NULL DEFAULT 0",
+            # Wave D. No limit on any existing project: setting one is the
+            # operator's decision too.
+            "limit_rub": "REAL",
+            "alert_thresholds": "TEXT NOT NULL DEFAULT '80,100'",
+        },
         "registry_models": {
+            # Wave D: no row had a factor, and without one nothing changes.
+            "cost_factor": "REAL",
             # Empty on every existing row: nothing was merged into their
             # payloads before, and nothing is now.
             "default_params": "TEXT NOT NULL DEFAULT '{}'",
@@ -698,6 +760,12 @@ class Database(ProjectTables, InviteTables):
             # from «Проекты», because only a human knows which project an
             # `app` value became.
             "project_id": "TEXT",
+            # Wave D. Null on every earlier row and never backfilled: the rate
+            # of the day a row was written is not something to guess later.
+            "cost_rub": "REAL",
+            "cost_currency": "TEXT",
+            "fx_rate": "REAL",
+            "fx_date": "TEXT",
         },
     }
 
@@ -846,6 +914,8 @@ class Database(ProjectTables, InviteTables):
         catalog_scope: str = "full",
         enabled: bool = True,
         pricing_url: str | None = None,
+        currency: str = "USD",
+        cost_factor: float | None = None,
     ) -> ServiceProviderRecord:
         conn = await self._get_conn()
         async with self._write_lock:
@@ -853,12 +923,13 @@ class Database(ProjectTables, InviteTables):
                 """
                 INSERT INTO service_providers
                     (id, display_name, adapter, enabled, base_url, pricing_url,
-                     perimeter, catalog_scope, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     perimeter, catalog_scope, currency, cost_factor, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     provider_id, display_name, ROW_ADAPTER, 1 if enabled else 0,
-                    base_url, pricing_url, perimeter, catalog_scope, _now(),
+                    base_url, pricing_url, perimeter, catalog_scope, currency,
+                    cost_factor, _now(),
                 ),
             )
             await conn.commit()
@@ -867,7 +938,10 @@ class Database(ProjectTables, InviteTables):
         return record
 
     _PATCHABLE_PROVIDER_COLUMNS = frozenset(
-        {"display_name", "base_url", "pricing_url", "perimeter", "catalog_scope"}
+        {
+            "display_name", "base_url", "pricing_url", "perimeter", "catalog_scope",
+            "currency", "cost_factor",
+        }
     )
 
     async def update_provider_row(
@@ -1195,6 +1269,9 @@ class Database(ProjectTables, InviteTables):
             "price_schedule",
             # And for the caveats: what a model cannot do is not in any catalog.
             "description",
+            # And for what a gateway really debits for it: the factor is read
+            # off a line of the gateway's statement (ADR-0011).
+            "cost_factor",
         }
     )
 
@@ -1414,6 +1491,7 @@ class Database(ProjectTables, InviteTables):
         "prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens",
         "reasoning_tokens", "audio_seconds", "compute_seconds", "images", "characters",
         "cost_usd", "cost_source", "pricing_mode", "provider_cost_usd",
+        "cost_rub", "cost_currency",
         "latency_ms", "attempts", "finish_reason", "request_text",
     )
 
@@ -1521,6 +1599,12 @@ class Database(ProjectTables, InviteTables):
             clauses.append(
                 "provider_cost_usd IS NOT NULL AND provider_cost_usd > 0 "
                 "AND cost_source NOT IN ('provider', 'provider_notional', 'amortized') "
+                # A rouble provider reports the upstream dollar price and
+                # debits roubles: the two figures are in different units.
+                "AND COALESCE(cost_currency, 'USD') = 'USD' "
+                # Nor is a sum booked through a factor: it differs from the
+                # provider's figure by exactly that factor, on purpose.
+                "AND pricing_mode != 'provider_factor' "
                 "AND ABS(cost_usd - provider_cost_usd) > MAX(?, ? * provider_cost_usd)"
             )
             params.extend([self._COST_MISMATCH_ABS, self._COST_MISMATCH_REL])
@@ -1853,9 +1937,9 @@ class Database(ProjectTables, InviteTables):
             params.append(until)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
-        def _sum(sources: tuple[str, ...]) -> str:
+        def _sum(sources: tuple[str, ...], column: str = "cost_usd") -> str:
             listed = ", ".join(f"'{s}'" for s in sources)
-            return f"COALESCE(SUM(CASE WHEN cost_source IN ({listed}) THEN cost_usd END), 0)"
+            return f"COALESCE(SUM(CASE WHEN cost_source IN ({listed}) THEN {column} END), 0)"
 
         def _count(sources: tuple[str, ...]) -> str:
             listed = ", ".join(f"'{s}'" for s in sources)
@@ -1872,6 +1956,8 @@ class Database(ProjectTables, InviteTables):
                    {_sum(self._CONFIRMED_SOURCES)} AS confirmed_usd,
                    {_sum(self._UNCONFIRMED_SOURCES)} AS unconfirmed_usd,
                    {_sum(self._NOTIONAL_SOURCES)} AS notional_usd,
+                   {_sum(self._CONFIRMED_SOURCES, "cost_rub")} AS confirmed_rub,
+                   {_sum(self._UNCONFIRMED_SOURCES, "cost_rub")} AS unconfirmed_rub,
                    {_count(self._NO_METHOD_SOURCES)} AS unpriced_requests,
                    {_count(self._UNKNOWN_SOURCES)} AS unknown_requests,
                    SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errors
@@ -1884,6 +1970,10 @@ class Database(ProjectTables, InviteTables):
         for item in items:
             money = item["confirmed_usd"] + item["unconfirmed_usd"]
             item["total_usd"] = money
+            # Roubles as they were booked row by row, each at its day's rate.
+            # Rows from before wave D carry none, so over an old period this
+            # is less than the dollar total times any rate.
+            item["total_rub"] = item["confirmed_rub"] + item["unconfirmed_rub"]
             item["confirmed_share"] = (
                 item["confirmed_usd"] / money if money else None
             )
@@ -1895,11 +1985,14 @@ class Database(ProjectTables, InviteTables):
             "confirmed_usd": sum(r["confirmed_usd"] for r in items),
             "unconfirmed_usd": sum(r["unconfirmed_usd"] for r in items),
             "notional_usd": sum(r["notional_usd"] for r in items),
+            "confirmed_rub": sum(r["confirmed_rub"] for r in items),
+            "unconfirmed_rub": sum(r["unconfirmed_rub"] for r in items),
             "unpriced_requests": sum(r["unpriced_requests"] for r in items),
             "unknown_requests": sum(r["unknown_requests"] for r in items),
             "errors": sum(r["errors"] for r in items),
         }
         totals["total_usd"] = totals["confirmed_usd"] + totals["unconfirmed_usd"]
+        totals["total_rub"] = totals["confirmed_rub"] + totals["unconfirmed_rub"]
         # With unpriced or timed-out requests in the selection the sum is a floor
         # and nothing else, and the screen has to say so.
         totals["is_lower_bound"] = bool(
@@ -1999,7 +2092,8 @@ class Database(ProjectTables, InviteTables):
             SELECT external_user_id,
                    COUNT(*) AS requests,
                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                   COALESCE(SUM(cost_usd), 0) AS total_cost_usd
+                   COALESCE(SUM(cost_usd), 0) AS total_cost_usd,
+                   COALESCE(SUM(cost_rub), 0) AS total_cost_rub
             FROM request_logs
             {where}
             GROUP BY external_user_id
@@ -2013,6 +2107,67 @@ class Database(ProjectTables, InviteTables):
                 requests=r["requests"],
                 total_tokens=r["total_tokens"],
                 total_cost_usd=r["total_cost_usd"],
+                total_cost_rub=r["total_cost_rub"],
             )
             for r in rows
         ]
+
+    # --- the limit (ADR-0011, wave D) ------------------------------------
+    # What counts against a project's limit: money that moved or is believed
+    # to have. Notional subscription money never does, and an unpriced or
+    # timed-out row has no figure to count.
+    LIMIT_SOURCES = ("computed", "provider", "manual", "estimated", "amortized")
+
+    async def project_spend_rub(self, project_id: str, since: str) -> float:
+        """Roubles a project spent from `since` (an ISO moment) to now."""
+        listed = ", ".join(f"'{s}'" for s in self.LIMIT_SOURCES)
+        row = await self._fetchone(
+            "SELECT COALESCE(SUM(cost_rub), 0) AS spent FROM request_logs "
+            f"WHERE project_id = ? AND created_at >= ? AND cost_source IN ({listed})",
+            (project_id, since),
+        )
+        return float(row["spent"] or 0.0) if row is not None else 0.0
+
+    async def projects_spend_rub(self, since: str) -> dict[str, float]:
+        """The same sum for every project at once, for the list."""
+        listed = ", ".join(f"'{s}'" for s in self.LIMIT_SOURCES)
+        rows = await self._fetchall(
+            "SELECT project_id, COALESCE(SUM(cost_rub), 0) AS spent FROM request_logs "
+            f"WHERE project_id IS NOT NULL AND created_at >= ? "
+            f"AND cost_source IN ({listed}) GROUP BY project_id",
+            (since,),
+        )
+        return {r["project_id"]: float(r["spent"] or 0.0) for r in rows}
+
+    # --- the dollar in roubles --------------------------------------------
+    async def put_fx_rate(self, day: str, usd_rub: float, source: str) -> dict[str, Any]:
+        """Store the rate set for `day`. The last write for a date wins."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            await conn.execute(
+                "INSERT INTO fx_rates (date, usd_rub, source, fetched_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(date) DO UPDATE SET usd_rub = excluded.usd_rub, "
+                "source = excluded.source, fetched_at = excluded.fetched_at",
+                (day, usd_rub, source, _now()),
+            )
+            await conn.commit()
+        row = await self._fetchone("SELECT * FROM fx_rates WHERE date = ?", (day,))
+        return dict(row)
+
+    async def get_fx_rate(self, day: str) -> dict[str, Any] | None:
+        """The rate to price `day` at: the latest one dated on or before it,
+        else the earliest later one (a first read made in the evening brings
+        tomorrow's rate only). None when the table is empty."""
+        row = await self._fetchone(
+            "SELECT * FROM fx_rates WHERE date <= ? ORDER BY date DESC LIMIT 1", (day,)
+        )
+        if row is None:
+            row = await self._fetchone("SELECT * FROM fx_rates ORDER BY date LIMIT 1")
+        return dict(row) if row is not None else None
+
+    async def list_fx_rates(self, limit: int = 30) -> list[dict[str, Any]]:
+        rows = await self._fetchall(
+            "SELECT * FROM fx_rates ORDER BY date DESC LIMIT ?", (limit,)
+        )
+        return [dict(r) for r in rows]

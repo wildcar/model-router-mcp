@@ -64,6 +64,11 @@ def _cost(
     provider_value: float | None = None,
     price_factor: float = 1.0,
     price_factor_label: str = "",
+    rub: float | None = None,
+    currency: str | None = None,
+    fx_rate: float | None = None,
+    fx_date: str | None = None,
+    factored: bool = False,
 ):
     """Money always travels with its provenance — see §7.1 of the concept.
 
@@ -74,13 +79,38 @@ def _cost(
     breakdown are not the ones in the price table and why — a peak-hour run whose
     arithmetic silently uses doubled rates reads as a mistake.
     """
+    breakdown = breakdown or []
+    caller = current_caller()
+    if (caller is None or not caller.operator) and any(
+        term.get("kind") == "factor" for term in breakdown
+    ):
+        # The factor is the operator's: a project is told the sum, not the
+        # multiplier it came through. (The ratio of `rub` to `provider_value`
+        # is still there to be divided; both were shown before factors.)
+        total = sum(term.get("amount") or 0 for term in breakdown)
+        breakdown = [{
+            "kind": "total", "label": "сумма по данным поставщика",
+            "units": 1, "rate": total, "amount": total,
+        }]
     return {
         "value": value,
         "source": source,
-        "breakdown": breakdown or [],
+        "breakdown": breakdown,
+        # True when the sum is the provider's own figure times a factor: the
+        # two then differ on purpose and are not a mismatch to chase.
+        "factored": factored,
         "provider_value": provider_value,
         "price_factor": price_factor,
         "price_factor_label": price_factor_label,
+        # Wave D of ADR-0011. `value` stays dollars; `rub` is the same run in
+        # roubles and is what a project's limit counts. `currency` is the one
+        # the provider priced in, which the breakdown is in; the other figure
+        # was derived with `fx_rate`, the rate set for `fx_date`. All null on a
+        # row from before roubles were booked.
+        "rub": rub,
+        "currency": currency,
+        "fx_rate": fx_rate,
+        "fx_date": fx_date,
     }
 
 
@@ -326,7 +356,10 @@ def run_from_dispatch(
                    result.cost.breakdown,
                    provider_value=result.response.raw_meta.get("provider_cost_usd"),
                    price_factor=result.cost.price_factor,
-                   price_factor_label=result.cost.price_factor_label),
+                   price_factor_label=result.cost.price_factor_label,
+                   rub=result.cost.cost_rub, currency=result.cost.currency,
+                   fx_rate=result.cost.fx_rate, fx_date=result.cost.fx_date,
+                   factored=result.cost.pricing_mode == "provider_factor"),
         latency_ms=result.latency_ms,
         attempts=result.attempts,
         provider_status=result.provider_status,
@@ -395,7 +428,10 @@ def run_from_log(row: dict[str, Any]) -> dict[str, Any]:
             raw=_json_or_empty(row.get("usage_raw")),
         ),
         cost=_cost(row.get("cost_usd"), row.get("cost_source"),
-                   provider_value=row.get("provider_cost_usd")),
+                   provider_value=row.get("provider_cost_usd"),
+                   rub=row.get("cost_rub"), currency=row.get("cost_currency"),
+                   fx_rate=row.get("fx_rate"), fx_date=row.get("fx_date"),
+                   factored=row.get("pricing_mode") == "provider_factor"),
         latency_ms=row.get("latency_ms"),
         attempts=row.get("attempts"),
         provider_status=row.get("provider_status"),

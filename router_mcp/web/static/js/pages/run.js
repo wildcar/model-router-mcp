@@ -447,11 +447,17 @@ function updateSendButton(estimate) {
   button.appendChild(document.createTextNode('Отправить'));
   if (!estimate) return;
   if (estimate.value === null || estimate.value === undefined) {
-    button.appendChild(el('span', ' · стоимость неизвестна', { className: 'est' }));
+    // No figure before the answer is not the same as no price: a model booked
+    // through a factor gets its cost from what the provider reports.
+    const words = estimate.source === 'unpriced'
+      ? ' · стоимость неизвестна' : ' · стоимость после ответа';
+    button.appendChild(el('span', words, { className: 'est' }));
     return;
   }
   const mark = estimate.source === 'computed' ? '' : '≈';
-  button.appendChild(el('span', ` · ${mark}$${money(estimate.value)}`, { className: 'est' }));
+  const sum = estimate.currency === 'RUB'
+    ? money(estimate.value) + ' ₽' : '$' + money(estimate.value);
+  button.appendChild(el('span', ' · ' + mark + sum, { className: 'est' }));
 }
 
 let planTimer = null;

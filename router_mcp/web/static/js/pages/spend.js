@@ -8,7 +8,7 @@
 
 import { api, query } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
-import { count as groupDigits, money } from '../core/format.js';
+import { count as groupDigits, money, rub } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
 
 const $ = (id) => document.getElementById(id);
@@ -42,6 +42,15 @@ function renderTotals(totals) {
   headline.appendChild(el('span', totals.is_lower_bound ? 'всего не менее' : 'всего',
     { className: 'muted' }));
   headline.appendChild(el('b', `$${money(totals.total_usd)}`, { className: 'num' }));
+  if (totals.total_rub) {
+    // Each request at the rate of its own day. Rows from before roubles were
+    // booked carry none, so over an old period this is the smaller figure.
+    headline.appendChild(el('span', rub(totals.total_rub), {
+      className: 'num',
+      title: 'В рублях: каждый запрос по курсу своего дня. У записей, сделанных '
+        + 'до учёта в рублях, рублёвой суммы нет.',
+    }));
+  }
   headline.appendChild(el('span',
     `${totals.requests} запросов · ${totals.total_tokens.toLocaleString('ru-RU')} токенов`,
     { className: 'muted' }));

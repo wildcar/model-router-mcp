@@ -37,7 +37,13 @@ not see the token. `AGENTS/SPEC.md` → «Invitations».
    journal, the registry's edit endpoints and everything under «Подключения»
    are the operator's and answer `operator_only`. A `client_request_id` is
    unique inside your project.
-6. **A project may have a monthly limit in roubles** (wave D; unset at first).
+6. **A project may have a monthly limit in roubles.** The month is the
+   calendar one, in UTC. `get_project` / `GET /api/v1/project` say `limit_rub`
+   (null: none), `spent_rub`, `limit_left_rub` and `period_end`; every finished
+   run carries `cost_rub` beside `cost_usd`. When the limit is spent, models
+   that cost money answer `limit_exceeded` until the next month, and models
+   that are free (the ones served inside the installation) keep answering.
+   The project's contact address gets a letter at 80 and at 100 per cent.
 
 ## Check your token first
 
@@ -57,8 +63,8 @@ model your code pins, tell the operator before the switch, not after.
 ## New answers to handle
 
 All in the usual error envelope (`error.code`; MCP tools carry the same facts
-in the message text, as `[code=… log_id=…]`). The first four are live with
-wave A, the last three arrive with later waves.
+in the message text, as `[code=… log_id=…]`). All but `provider_busy` are
+live; that one arrives with a later wave.
 
 | Code | HTTP | Meaning | What the client should do |
 |---|---|---|---|
@@ -67,7 +73,7 @@ wave A, the last three arrive with later waves.
 | `operator_only` | 403 | the endpoint is not for projects | a bug in the client: it calls an administrative endpoint |
 | `model_not_allowed` | 403 | the pinned model is not granted, or the grant has no model for the task | do not retry; ask the operator or pin a granted one. A `fallback` policy does not get around it |
 | `outside_perimeter` | 403 | the project is inside-only and pinned an external provider | do not retry |
-| `limit_exceeded` | 402 | the month's limit is spent; `hint` has limit, spent, period end | do not retry until the period ends or the limit is raised |
+| `limit_exceeded` | 402 | the month's limit is spent and the model can cost money; `hint` has `limit_rub`, `spent_rub`, `period_end`, `resets_at` | do not retry until `resets_at` or until the operator raises the limit; a free model served inside the installation still answers |
 | `provider_busy` | 503 | a shared server had no free slot in time | retry after `retry_after_s` |
 
 None of these except `provider_busy` is an outage of the router. A client that

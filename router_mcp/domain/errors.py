@@ -126,6 +126,19 @@ class OutsidePerimeter(RouterError):
     http_status = 403
 
 
+class LimitExceeded(RouterError):
+    """The project's limit for the month is spent (ADR-0011, wave D).
+
+    Raised for a model that can cost money; one that is free as a fact keeps
+    answering. Not retriable: the same call fails until the month turns or the
+    operator raises the limit, and `hint` says both numbers and the day. Never
+    a fallback trigger, for the reason `ModelNotAllowed` is not one.
+    """
+
+    code = "limit_exceeded"
+    http_status = 402
+
+
 class InviteExpired(RouterError):
     """The invitation in the link has run out (ADR-0011, §7a).
 

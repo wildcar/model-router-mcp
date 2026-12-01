@@ -16,6 +16,7 @@
     </div>
     <table id="providers"><thead><tr>
       <th scope="col">Поставщик</th><th scope="col">Периметр</th>
+      <th scope="col" title="В какой валюте поставщик считает цены и на что умножается сумма, которую он сам называет">Расчёт</th>
       <th scope="col">Модальности</th>
       <th scope="col" class="num">Моделей</th>
       <th scope="col">Включён</th><th scope="col">Состояние</th>
@@ -56,9 +57,28 @@
             <option value="browse">по запросу</option>
           </select>
         </label>
+      </div>
+      <div class="row">
+        <label>Валюта
+          <select id="row-currency">
+            <option value="USD">доллары</option>
+            <option value="RUB">рубли</option>
+          </select>
+        </label>
+        <label>Множитель
+          <input id="row-factor" type="number" min="0" step="any" placeholder="не задан"
+                 autocomplete="off">
+        </label>
         <button id="row-save" type="button" class="primary">Добавить</button>
         <button id="row-cancel" type="button" hidden>Отмена</button>
       </div>
+      <div class="under">Валюта говорит, в чём поставщик считает цены: в ней записаны
+        ставки его моделей в реестре. Множитель нужен шлюзу, который в ответе называет
+        цену первоисточника в долларах, а списывает своё: сумма из ответа умножается на
+        него. У BotHub множитель у каждой модели свой и задаётся в её карточке, а здесь
+        стоит запасной, для моделей без своего; расход по нему помечается как оценка.
+        Если у рублёвого подключения нет ни того, ни другого, стоимость запроса
+        остаётся неизвестной и в лимит проекта не попадает.</div>
       <div class="under">Идентификатор пишется латиницей в нижнем регистре, с цифрами и
         дефисом, первой идёт буква; поменять его потом нельзя. Адрес вводится здесь, в
         <code>.env</code> ему не место.</div>
@@ -74,6 +94,34 @@
         указанной модели может уйти на модель эмбеддингов. Снятая вручную модель
         остаётся снятой, синхронизация её не возвращает. Каталог «по запросу» в реестр
         ничего не добавляет сам, модели берутся по одной.</div>
+    </fieldset>
+
+    {# The dollar in roubles (ADR-0011, wave D): every priced request is booked
+       in both, and a project's limit is counted in roubles. #}
+    <fieldset class="block" id="fx-block">
+      <legend>Курс доллара</legend>
+      <div class="row">
+        <span id="fx-current" class="mono"></span>
+        <span id="fx-note" class="hint"></span>
+        <span class="spacer"></span>
+        <button id="fx-refresh" type="button">Обновить</button>
+      </div>
+      <div class="row">
+        <label>Курс вручную, ₽ за доллар
+          <input id="fx-value" type="number" min="1" step="any" autocomplete="off">
+        </label>
+        <label>На дату
+          <input id="fx-date" type="date">
+        </label>
+        <button id="fx-set" type="button">Задать</button>
+      </div>
+      <div class="under">По этому курсу расход каждого запроса записывается в рублях,
+        в них считается месячный лимит проекта. Курс берётся у Банка России при запуске
+        и затем несколько раз в сутки; запрос считается по курсу своего дня, а если на
+        этот день курса ещё нет, по последнему известному. Вручную курс задают, когда
+        сервер банка недоступен или запросы наружу выключены
+        (<code>FX_SOURCE=off</code>). Следующее удачное чтение на ту же дату заменит
+        ручное значение.</div>
     </fieldset>
   </section>
 </div>

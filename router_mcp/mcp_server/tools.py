@@ -108,12 +108,19 @@ async def list_models(
 
 @mcp.tool()
 async def get_project() -> dict[str, Any]:
-    """What the calling project is: its name, state and the models granted to it.
+    """What the calling project is: its name, state, the models granted to it
+    and where it stands against its monthly limit.
 
     Call it first with a new token: it answers whether the token works. `models`
     is the grant as (provider, model_id) pairs with the tasks each can do; a
     model missing here answers `model_not_allowed`, and getting it added is a
     request to the operator, not a fault of the router.
+
+    `limit_rub` is what the project may spend in a calendar month (UTC), in
+    roubles; null means no limit. `spent_rub` is the month so far and
+    `limit_left_rub` what remains. Once the limit is spent, a model that can
+    cost money answers `limit_exceeded` until the day after `period_end`; free
+    models served inside the installation keep answering.
     """
     return await get_core().projects.describe(require_caller())
 
@@ -448,7 +455,8 @@ async def get_usage(
     external_user_id: str | None = None,
     since: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregated per-user usage: request count, total tokens, total cost (USD).
+    """Aggregated per-user usage: request count, total tokens, total cost in
+    dollars and in roubles (`total_cost_rub`, each request at its day's rate).
 
     Counts the calling project's own requests only.
     """
@@ -465,6 +473,7 @@ async def get_usage(
             "requests": r.requests,
             "total_tokens": r.total_tokens,
             "total_cost_usd": r.total_cost_usd,
+            "total_cost_rub": r.total_cost_rub,
         }
         for r in rows
     ]

@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS projects (
     -- The project's requests never leave the perimeter: a provider marked
     -- `external` is refused with `outside_perimeter`, granted or not.
     perimeter_only BOOLEAN NOT NULL DEFAULT 0,
+    -- Roubles the project may spend in a calendar month (UTC); NULL = no limit.
+    limit_rub REAL,
+    -- Per cent of the limit at which a letter goes out, comma-joined.
+    alert_thresholds TEXT NOT NULL DEFAULT '80,100',
     -- A trial ends on a date; NULL means never.
     expires_at DATETIME,
     -- What a provider is told when it asks who the application is.
@@ -68,11 +72,36 @@ CREATE TABLE IF NOT EXISTS project_models (
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_tokens_project ON project_tokens(project_id);
+
+-- A threshold of a project's limit that was crossed and told about. The limit
+-- is part of the key: a limit raised mid-month can be crossed again.
+CREATE TABLE IF NOT EXISTS project_alerts (
+    project_id TEXT NOT NULL,
+    period TEXT NOT NULL,            -- YYYY-MM
+    threshold INTEGER NOT NULL,      -- per cent
+    limit_rub REAL NOT NULL,
+    spent_rub REAL NOT NULL,
+    sent_at DATETIME NOT NULL,
+    PRIMARY KEY (project_id, period, threshold, limit_rub)
+);
 """
+
+
+DEFAULT_ALERT_THRESHOLDS = "80,100"
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_thresholds(raw: Any) -> list[int]:
+    """The stored `"80,100"` as sorted whole per cents; junk reads as none."""
+    out: set[int] = set()
+    for part in str(raw or "").split(","):
+        part = part.strip()
+        if part.isdigit() and 1 <= int(part) <= 100:
+            out.add(int(part))
+    return sorted(out)
 
 
 @dataclass(slots=True)
@@ -87,6 +116,8 @@ class ProjectRecord:
     expires_at: str | None = None
     app_url: str | None = None
     app_name: str | None = None
+    limit_rub: float | None = None
+    alert_thresholds: str = DEFAULT_ALERT_THRESHOLDS
 
     def problem(self, now: datetime | None = None) -> str | None:
         """Why this project may not call right now, or None when it may."""
@@ -109,6 +140,8 @@ class ProjectRecord:
             "contact_email": self.contact_email,
             "all_models": self.all_models,
             "perimeter_only": self.perimeter_only,
+            "limit_rub": self.limit_rub,
+            "alert_thresholds": parse_thresholds(self.alert_thresholds),
             "expires_at": self.expires_at,
             "app_url": self.app_url,
             "app_name": self.app_name,
@@ -131,6 +164,12 @@ def _project(row) -> ProjectRecord:
         expires_at=row["expires_at"],
         app_url=row["app_url"],
         app_name=row["app_name"],
+        limit_rub=row["limit_rub"],
+        alert_thresholds=(
+            row["alert_thresholds"]
+            if row["alert_thresholds"] is not None
+            else DEFAULT_ALERT_THRESHOLDS
+        ),
     )
 
 
@@ -139,7 +178,7 @@ _TOKEN_COLUMNS = "id, project_id, prefix, label, created_at, last_used_at, revok
 _PATCHABLE_PROJECT_COLUMNS = frozenset(
     {
         "name", "contact_email", "status", "expires_at", "app_url", "app_name",
-        "perimeter_only",
+        "perimeter_only", "limit_rub", "alert_thresholds",
     }
 )
 
@@ -171,6 +210,8 @@ class ProjectTables:
         app_url: str | None = None,
         app_name: str | None = None,
         perimeter_only: bool = False,
+        limit_rub: float | None = None,
+        alert_thresholds: str = DEFAULT_ALERT_THRESHOLDS,
     ) -> ProjectRecord | None:
         """Insert a project. None when the id is taken."""
         conn = await self._get_conn()
@@ -178,11 +219,11 @@ class ProjectTables:
             cur = await conn.execute(
                 "INSERT OR IGNORE INTO projects "
                 "(id, name, contact_email, status, all_models, perimeter_only, "
-                " expires_at, app_url, app_name, created_at) "
-                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?)",
+                " expires_at, app_url, app_name, limit_rub, alert_thresholds, created_at) "
+                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project_id, name, contact_email, 1 if perimeter_only else 0,
-                    expires_at, app_url, app_name, _now(),
+                    expires_at, app_url, app_name, limit_rub, alert_thresholds, _now(),
                 ),
             )
             await conn.commit()
@@ -231,6 +272,35 @@ class ProjectTables:
                 )
                 await conn.commit()
         return await self.get_project(project_id)
+
+    # --- thresholds of the limit ------------------------------------------
+    async def record_project_alert(
+        self, project_id: str, period: str, threshold: int,
+        limit_rub: float, spent_rub: float,
+    ) -> bool:
+        """Note that a threshold was crossed. True the first time only, which
+        is what makes the letter go out once however many requests cross it
+        together."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                "INSERT OR IGNORE INTO project_alerts "
+                "(project_id, period, threshold, limit_rub, spent_rub, sent_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (project_id, period, threshold, limit_rub, spent_rub, _now()),
+            )
+            await conn.commit()
+            return bool(cur.rowcount)
+
+    async def list_project_alerts(self, project_id: str, period: str) -> list[dict[str, Any]]:
+        rows = await self._fetchall(
+            "SELECT threshold, limit_rub, spent_rub, sent_at FROM project_alerts "
+            # In the order they were crossed; `sent_at` has one-second
+            # resolution and two shares crossed by one request share it.
+            "WHERE project_id = ? AND period = ? ORDER BY rowid",
+            (project_id, period),
+        )
+        return [dict(r) for r in rows]
 
     # --- tokens -----------------------------------------------------------
     async def create_project_token(

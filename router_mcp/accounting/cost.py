@@ -1,6 +1,8 @@
 """Per-request cost computation.
 
 Precedence:
+  0. a sum the provider reported times a `cost_factor` (a gateway that passes
+     the upstream list price along and debits something else, ADR-0011)
   1. provider-reported cost (e.g. claude CLI total_cost_usd) -> used verbatim
   2. amortized subscription (hook) -> monthly_cost / monthly_quota_units * units
   3. per-request -> from registry prices x usage, by billing group
@@ -9,6 +11,11 @@ Prices follow OpenRouter conventions: USD per token (chat), USD per image,
 USD per second (audio), USD per character (TTS), plus USD per second of the
 provider's own compute for the hosted models that bill that way. Arithmetic uses
 Decimal to avoid float drift.
+
+"USD" above is the usual case, not the rule: a provider prices in its own
+currency (`service_providers.currency`) and its rows' rates are in it. What
+`compute_cost` returns is in that currency, and `settle` then states the sum
+in both dollars and roubles at the day's rate.
 
 This module deliberately knows nothing about `Task` (ADR-0006). It takes the
 coarse billing group, and its callers pass `task.billing_group` — which is why
@@ -49,7 +56,10 @@ class CostResult:
     #               zero is a claim, this is a gap;
     # "amortized" — spread across a subscription pool.
     cost_source: str
-    pricing_mode: str  # "per_request" | "amortized_subscription"
+    # "per_request" | "amortized_subscription" | "provider_factor" (the sum the
+    # provider reported times a factor: by design it differs from that sum, so
+    # the reconciliation does not hold the two against each other)
+    pricing_mode: str
     # The sum by its terms: [{units, rate, kind, label, amount}]. The inspector
     # prints these so a price can be checked rather than trusted.
     breakdown: list[dict[str, Any]] = field(default_factory=list)
@@ -60,6 +70,20 @@ class CostResult:
     # disagree and no reason why.
     price_factor: float = 1.0
     price_factor_label: str = ""
+    # Wave D of ADR-0011. `currency` is what the provider priced the run in and
+    # what the breakdown is counted in. Until `settle` has run, `cost_usd`
+    # holds the sum in that currency whatever its name says; after it,
+    # `cost_usd` is dollars, `cost_rub` roubles and `native` the original.
+    currency: str = "USD"
+    native: float | None = None
+    # None where there is nothing to state: no rate known for a dollar sum, or
+    # a run with no figure at all (`unpriced`, `cost_unknown`).
+    cost_rub: float | None = None
+    fx_rate: float | None = None
+    fx_date: str | None = None
+
+
+FACTOR_MODE = "provider_factor"
 
 
 def _d(value: float | int | None) -> Decimal:
@@ -86,14 +110,92 @@ def compute_cost(
     notional: bool = False,
     at: datetime | None = None,
     estimated: bool = False,
+    reported: float | None = None,
+    currency: str = "USD",
+    provider_factor: float | None = None,
 ) -> CostResult:
-    """Price one finished request.
+    """Price one finished request, in the provider's `currency`.
 
     `at` is when the request ran, and matters only for a row whose rates depend
     on the time of day (`RegistryModel.price_schedule`). It defaults to now,
     which is right for a run being logged as it finishes and wrong for a
     recomputation of an old row — so the caller that has the timestamp passes it.
+
+    `reported` is the sum the provider itself named for the run (`usage.cost`),
+    and `provider_factor` the connection's default multiplier for it; the row's
+    own is `model.cost_factor`.
     """
+    result = _compute(
+        model, modality, usage, override_usd=override_usd, subscription=subscription,
+        notional=notional, at=at, estimated=estimated, reported=reported,
+        currency=currency, provider_factor=provider_factor,
+    )
+    result.currency = currency
+    return result
+
+
+def settle(cost: CostResult, rate: float | None, rate_date: str | None = None) -> CostResult:
+    """State a priced run in both currencies, at `rate` roubles per dollar.
+
+    A dollar sum gets its rouble figure and a rouble sum its dollar one. With
+    no rate at all a dollar row has no `cost_rub`, and a rouble row books zero
+    dollars: the column cannot be empty, and the gap is reported elsewhere.
+    A run without a figure (`unpriced`, `cost_unknown`) gets neither: zero
+    roubles would be a claim.
+    """
+    native = cost.cost_usd
+    cost.native = native
+    has_figure = cost.cost_source not in ("unpriced", "cost_unknown")
+    if cost.currency == "RUB":
+        cost.cost_rub = native if has_figure else None
+        cost.cost_usd = float(_d(native) / _d(rate)) if rate else 0.0
+    else:
+        cost.cost_rub = float(_d(native) * _d(rate)) if rate and has_figure else None
+    if rate:
+        cost.fx_rate, cost.fx_date = rate, rate_date
+    return cost
+
+
+def _compute(
+    model: RegistryModel,
+    modality: Modality,
+    usage: Usage,
+    *,
+    override_usd: float | None,
+    subscription: SubscriptionRecord | None,
+    notional: bool,
+    at: datetime | None,
+    estimated: bool,
+    reported: float | None,
+    currency: str,
+    provider_factor: float | None,
+) -> CostResult:
+    # 0. The provider named a sum that is not its charge, and somebody measured
+    # the ratio. The row's own factor is a statement line read by a human, so
+    # it outranks everything, a typed price included. The connection's default
+    # is a guess across models that differ by a factor of 2.5, so a confirmed
+    # price outranks it and what it yields is an estimate.
+    if reported is not None and not notional:
+        if model.cost_factor is not None:
+            return CostResult(
+                float(_d(reported) * _d(model.cost_factor)), "provider", FACTOR_MODE,
+                [_term("factor", "сумма поставщика, множитель модели",
+                       reported, model.cost_factor)],
+            )
+        if not model.price_is_verified:
+            if provider_factor is not None:
+                return CostResult(
+                    float(_d(reported) * _d(provider_factor)), "estimated",
+                    FACTOR_MODE,
+                    [_term("factor", "сумма поставщика, множитель подключения",
+                           reported, provider_factor)],
+                )
+            if currency != "USD":
+                # The reported sum is dollars of somebody else's price list and
+                # this provider debits another currency: booking it as it came
+                # would put a dollar figure into a rouble column.
+                return CostResult(0.0, "unpriced", "per_request")
+
     # 1. Provider-reported cost. Under a subscription the CLI still reports what
     # the work would have cost; that number is real information and fake money,
     # so it is labelled and kept out of the real total.

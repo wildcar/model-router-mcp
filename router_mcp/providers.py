@@ -13,6 +13,7 @@ The key never passes through here as data: the row names it
 from __future__ import annotations
 
 import logging
+import math
 import re
 from typing import Any, Callable
 
@@ -23,6 +24,7 @@ from router_mcp.adapters.openai_compat import OpenAICompatAdapter
 from router_mcp.config import Settings
 from router_mcp.domain.errors import BadRequest, Conflict, NotFound
 from router_mcp.storage.database import (
+    CURRENCIES,
     PERIMETERS,
     ROW_ADAPTER,
     Database,
@@ -35,6 +37,24 @@ logger = logging.getLogger(__name__)
 _ID_RE = re.compile(r"[a-z][a-z0-9-]{1,39}")
 _URL_RE = re.compile(r"https?://[^\s/]+(/\S*)?", re.IGNORECASE)
 CATALOG_SCOPES = ("full", "browse")
+
+
+def cost_factor(value: Any) -> float | None:
+    """A multiplier on a provider-reported sum, or None for «не задан».
+
+    Shared with the model card: a row's own factor obeys the same rule. Zero is
+    refused because it would book every request of a paid gateway as free and
+    call that the provider's own figure.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        number = float(str(value).replace(",", ".").replace(" ", ""))
+    except ValueError as exc:
+        raise BadRequest("Множитель задаётся числом") from exc
+    if isinstance(value, bool) or not math.isfinite(number) or not 0 < number <= 1e6:
+        raise BadRequest("Множитель: больше нуля и не больше миллиона, пустое значение снимает его")
+    return number
 
 
 class ProviderRows:
@@ -112,6 +132,8 @@ class ProviderRows:
         *,
         catalog_scope: str | None = None,
         pricing_url: str | None = None,
+        currency: str | None = None,
+        cost_factor: float | None = None,
     ) -> ServiceProviderRecord:
         provider_id = (provider_id or "").strip().lower()
         if not _ID_RE.fullmatch(provider_id):
@@ -131,6 +153,8 @@ class ProviderRows:
                 "catalog_scope": catalog_scope
                 or ("full" if perimeter == "internal" else "browse"),
                 "pricing_url": pricing_url,
+                "currency": currency or "USD",
+                "cost_factor": cost_factor,
             }
         )
         row = await self._db.create_provider_row(provider_id, **fields)
@@ -195,6 +219,14 @@ class ProviderRows:
                 out[key] = text
             elif key == "pricing_url":
                 out[key] = text or None
+            elif key == "currency":
+                if text.upper() not in CURRENCIES:
+                    raise BadRequest(
+                        f"Валюта: {' или '.join(CURRENCIES)}, получено {text!r}"
+                    )
+                out[key] = text.upper()
+            elif key == "cost_factor":
+                out[key] = cost_factor(value)
             else:
                 raise BadRequest(f"Неизвестное поле {key!r}")
         return out

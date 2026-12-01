@@ -388,6 +388,7 @@ async def test_migration_adds_the_column_and_books_console_rows(tmp_path):
     await db.close()
     raw = sqlite3.connect(path)
     raw.execute("DROP INDEX idx_request_logs_project")
+    raw.execute("DROP INDEX idx_request_logs_project_time")
     raw.execute("ALTER TABLE request_logs DROP COLUMN project_id")
     for channel, app in (("ui", None), ("mcp", "https://wildcar.org"), ("api", None)):
         raw.execute(

@@ -459,8 +459,13 @@ class InviteService:
         *,
         by: str | None = None,
         message: str | None = None,
+        limit_rub: float | None = None,
     ) -> InviteRecord:
         """Create the project the application describes and give it its models.
+
+        `limit_rub` is the administrator's alone: with it the project exists
+        with its monthly limit from the first moment, before the holder of the
+        link can collect a token and spend anything.
 
         `overrides` is the administrator's last word on any field: the
         identifier when the applicant left it empty, a shorter list of models.
@@ -485,6 +490,7 @@ class InviteService:
             app_url=final.get("app_url"),
             app_name=final.get("app_name"),
             perimeter_only=bool(final.get("perimeter_only")),
+            **({"limit_rub": limit_rub} if limit_rub is not None else {}),
         )
         await self._projects.set_models(project.id, pairs, granted_by=by)
         now = _now()
@@ -498,6 +504,7 @@ class InviteService:
                     "name": project.name,
                     "perimeter_only": project.perimeter_only,
                     "expires_at": project.expires_at,
+                    "limit_rub": project.limit_rub,
                     "models": [{"provider": p, "model_id": m} for p, m in pairs],
                 },
                 "project_id": project.id,

@@ -165,6 +165,10 @@ def dispatch_summary(result: DispatchResult) -> dict[str, Any]:
         "modality": result.response.modality.value,
         "usage": usage_to_dict(result),
         "cost_usd": result.cost.cost_usd,
+        # The same run in roubles, at the Central Bank's rate of the day: what
+        # the project's monthly limit is counted in. Null when no rate is known
+        # or the run has no figure at all.
+        "cost_rub": result.cost.cost_rub,
         "cost_source": result.cost.cost_source,
         "pricing_mode": result.cost.pricing_mode,
         "log_id": result.log_id,

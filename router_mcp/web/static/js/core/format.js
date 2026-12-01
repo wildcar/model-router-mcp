@@ -16,6 +16,15 @@ export function money(value) {
   return Number(value).toFixed(6);
 }
 
+// Roubles: two digits after the comma and grouped thousands, the way a limit
+// and a statement are written. A dash for a row that has no rouble figure.
+export function rub(value) {
+  if (value === null || value === undefined) return '—';
+  return `${Number(value).toLocaleString('ru-RU', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  })} ₽`;
+}
+
 // The marker each price state wears. The wording comes from the server
 // glossary (`labels.cost_sources`) so one concept keeps one name across the
 // form, the table, the facet and the report; only the symbol lives here,

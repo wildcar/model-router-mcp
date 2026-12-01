@@ -298,6 +298,21 @@ class Settings(BaseSettings):
     default_stt_model: str | None = Field(default=None, alias="DEFAULT_STT_MODEL")
     default_tts_model: str | None = Field(default=None, alias="DEFAULT_TTS_MODEL")
 
+    # --- the dollar in roubles (ADR-0011, wave D) --------------------------
+    # Where the daily rate comes from: `cbr` reads the Central Bank's public
+    # feed, `off` never calls out and leaves the rate to the operator, who
+    # types it in the console. A limit is counted in roubles, so an
+    # installation with dollar providers and limits needs one or the other.
+    fx_source: str = Field(default="cbr", alias="FX_SOURCE")
+    fx_cbr_url: str = Field(
+        default="https://www.cbr.ru/scripts/XML_daily.asp", alias="FX_CBR_URL"
+    )
+    # The feed changes once a working day, in the afternoon; four reads a day
+    # catch it without anybody having to know the hour.
+    fx_refresh_interval_seconds: int = Field(
+        default=21600, alias="FX_REFRESH_INTERVAL_SECONDS"
+    )
+
     # `extra="allow"` only so that `PROVIDER_<ID>_API_KEY` lines survive the
     # load; the validator below refuses every other unknown key, exactly as the
     # default `forbid` did. A typo in `.env` still stops the start.
@@ -305,6 +320,16 @@ class Settings(BaseSettings):
         env_file=str(ENV_PATH), env_file_encoding="utf-8", case_sensitive=False,
         extra="allow",
     )
+
+    @model_validator(mode="after")
+    def _fx_source_is_known(self) -> "Settings":
+        # A typo here must not fall back to calling out: `FX_SOURCE=none` on a
+        # host that may not reach the bank would otherwise poll it all the same.
+        value = (self.fx_source or "").strip().lower()
+        if value not in ("cbr", "off"):
+            raise ValueError(f"FX_SOURCE must be cbr or off, got {self.fx_source!r}")
+        self.fx_source = value
+        return self
 
     @model_validator(mode="after")
     def _only_provider_keys_are_extra(self) -> "Settings":

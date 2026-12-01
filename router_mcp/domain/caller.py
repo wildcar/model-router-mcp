@@ -41,6 +41,9 @@ class Caller:
     # The project's requests stay inside the perimeter: a provider marked
     # `external` is refused, granted or not (ADR-0011).
     perimeter_only: bool = False
+    # Roubles the project may spend in a calendar month; None for no limit
+    # (wave D). Read by the router before a provider is called.
+    limit_rub: float | None = None
     # What the router tells a provider that asks who the application is
     # (OpenRouter's HTTP-Referer / X-Title). Fields of the project record, not
     # of the request: the request-level ones are accepted and ignored.

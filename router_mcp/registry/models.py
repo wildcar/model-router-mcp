@@ -238,6 +238,13 @@ class RegistryModel:
     # caller may send, not a value the row supplies. Human-only like
     # `input_map`; read by the `openai-compat` adapter (ADR-0011).
     default_params: dict[str, Any] = field(default_factory=dict)
+    # What a sum this model's provider reports (`usage.cost`) is multiplied by
+    # to get what the provider debits, in the provider's currency. A gateway
+    # passes the upstream list price along and charges something else, and the
+    # ratio differs per model: on BotHub about 60 roubles per upstream dollar
+    # for gpt-4.1-mini and about 151 for deepseek-chat (ADR-0011). Human-only,
+    # read off a line of the gateway's statement; None when nobody measured it.
+    cost_factor: float | None = None
     # Parameter names this model accepts on top of the adapter's declared set,
     # e.g. `("scale",)` for an upscaler or `("category",)` for a try-on model.
     # An allowlist, per model, written by a human: adding an upscaler used to

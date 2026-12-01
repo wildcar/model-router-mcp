@@ -404,6 +404,10 @@ def build(
             "catalog_scope": p.catalog_scope,
             "base_url": p.base_url,
             "editable": p.adapter == ROW_ADAPTER,
+            # What its rates are counted in, and the default multiplier on a
+            # sum it reports (ADR-0011, wave D).
+            "currency": p.currency,
+            "cost_factor": p.cost_factor,
             "tasks": sorted(
                 t.value for t in adapters[p.id].supported_tasks
             ) if p.id in adapters else [],
@@ -467,6 +471,9 @@ def narrowed(payload: dict[str, Any], providers: set[str]) -> dict[str, Any]:
                     "env_var", "pricing_url", "warnings",
                     # An address inside the network is the installation's own.
                     "base_url", "catalog_scope", "editable",
+                    # How a run is priced is the operator's: a project is told
+                    # what a run cost, and a factor is the gateway's margin.
+                    "currency", "cost_factor",
                 )
             }
             for row in rows

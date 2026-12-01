@@ -58,7 +58,15 @@ const projectCard = {
   project: { id: 'posinus', name: 'Posinus', status: 'active', all_models: false,
     problem: null, contact_email: 'owner@example.org', expires_at: null,
     app_url: 'https://example.org', app_name: null,
+    limit_rub: 5000, alert_thresholds: [80, 100],
     created_at: '2026-11-26T10:00:00+00:00' },
+  // Wave D: the month against the limit, the thresholds already told about,
+  // and a granted model whose spend the limit cannot see.
+  spend: { limit_rub: 5000, spent_rub: 4100.5, limit_left_rub: 899.5,
+    period_start: '2026-12-01', period_end: '2026-12-31' },
+  alerts: [{ threshold: 80, limit_rub: 5000, spent_rub: 4010,
+    sent_at: '2026-12-01T18:00:00+00:00' }],
+  unfactored: [{ service_provider_id: 'bothub', model_id: 'gpt-4.1-nano' }],
   tokens: [
     { id: 1, project_id: 'posinus', prefix: 'mrp_Ab12Cd', label: 'первый',
       created_at: '2026-11-26T10:05:00+00:00', last_used_at: '2026-11-26T12:00:00+00:00',
@@ -78,6 +86,15 @@ const projectCard = {
     { service_provider_id: 'openrouter', model_id: 'google/gemini-flash', requests: 40,
       ok: 40, last_at: '2026-11-20T12:00:00+00:00' },
   ],
+};
+
+const fxState = {
+  source: 'cbr',
+  current: { date: '2026-12-02', usd_rub: 78.2345, source: 'cbr',
+    fetched_at: '2026-12-02T06:00:00+00:00' },
+  age_days: 0, stale: false, last_error: null, last_error_at: null,
+  rates: [{ date: '2026-12-02', usd_rub: 78.2345, source: 'cbr',
+    fetched_at: '2026-12-02T06:00:00+00:00' }],
 };
 
 const ROUTES = {
@@ -155,8 +172,16 @@ const ROUTES = {
       tokens: 1, last_used_at: '2026-11-26T12:00:00+00:00', problem: null,
       contact_email: 'owner@example.org', expires_at: null,
       app_url: 'https://example.org', app_name: null,
+      limit_rub: 5000, alert_thresholds: [80, 100],
+      spend: { limit_rub: 5000, spent_rub: 4100.5, limit_left_rub: 899.5,
+        period_start: '2026-12-01', period_end: '2026-12-31' },
       created_at: '2026-11-26T10:00:00+00:00' },
   ] },
+  // The dollar in roubles, as «Подключения» shows it.
+  '/api/v1/fx': fxState,
+  'PUT /api/v1/fx': { ...fxState,
+    current: { date: '2026-12-02', usd_rub: 80, source: 'manual', fetched_at: null } },
+  'POST /api/v1/fx/refresh': { ...fxState, error: null },
   '/api/v1/projects/unassigned-logs': { total: 1, next_cursor: null, facets: {}, items: [
     { field: 'client_id', value: 'agentish', rows: 4210, last_at: '2026-11-25T09:00:00+00:00' },
   ] },
@@ -482,6 +507,19 @@ await runPage('connections', 'connections', async (doc, _calls, settleNow) => {
   // here is how an operator learns from a failed run instead of from the screen.
   check('подключения: поставщик без публичной выдачи назван настроенным наполовину',
     body.textContent.includes('настроен наполовину'));
+  // Wave D: what each provider is counted in, and the rate roubles come from.
+  check('подключения: валюта расчёта названа', body.textContent.includes('доллары'));
+  check('подключения: курс доллара показан с датой и источником',
+    text(doc, 'fx-current').includes('78,2345')
+    && text(doc, 'fx-note').includes('2026-12-02')
+    && text(doc, 'fx-note').includes('Банк России'));
+  doc.getElementById('fx-value').value = '80';
+  doc.getElementById('fx-set').dispatch('click');
+  await settleNow();
+  const typed = _calls.find((c) => c.method === 'PUT' && c.url.endsWith('/fx'));
+  check('подключения: курс вручную уходит числом',
+    Boolean(typed) && JSON.parse(typed.body).usd_rub === 80
+    && text(doc, 'fx-note').includes('задан вручную'));
 
   doc.getElementById('tab-mcp').dispatch('click');
   await settleNow();
@@ -517,6 +555,25 @@ await runPage('projects', 'projects', async (doc, calls, settleNow) => {
   check('проекты: невыданная модель из журнала предложена',
     card.textContent.includes('google/gemini-flash'));
   check('проекты: старые записи предложено привязать', card.textContent.includes('Привязать'));
+  // Wave D: the month against the limit, in the list and on the card.
+  // Thousands are grouped with a non-breaking space; compare without caring which.
+  const spendText = list.children[1].textContent.replace(/\s/g, ' ');
+  check('проекты: расход и лимит показаны в списке',
+    spendText.includes('4 100,50') && spendText.includes('5 000,00'), spendText);
+  check('проекты: в карточке сказано, сколько потрачено и сколько осталось',
+    card.textContent.includes('потрачено') && card.textContent.includes('899,50'));
+  check('проекты: отправленное письмо о пороге названо', card.textContent.includes('80%'));
+  check('проекты: модель без множителя названа',
+    card.textContent.includes('gpt-4.1-nano') && card.textContent.includes('в лимит не попадает'));
+  card.querySelectorAll('button').find((b) => b.textContent === 'Сохранить')
+    .dispatch('click');
+  await settleNow();
+  const saved = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/projects/posinus'));
+  const savedBody = saved ? JSON.parse(saved.body) : {};
+  check('проекты: лимит и пороги уходят числами',
+    savedBody.limit_rub === 5000
+    && JSON.stringify(savedBody.alert_thresholds) === '[80,100]',
+    JSON.stringify(savedBody));
 
   // Issuing a token is the one moment it exists in clear.
   card.querySelectorAll('button').find((b) => b.textContent === 'Выпустить токен')

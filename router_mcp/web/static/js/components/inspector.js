@@ -12,7 +12,7 @@
 // operator came for, and the request is the thing they already know.
 
 import { el, clear, toast } from '../core/dom.js';
-import { costCell, duration, localTime, money, tokens } from '../core/format.js';
+import { costCell, duration, localTime, money, rub, tokens } from '../core/format.js';
 import { isAudioAttachment, isImageAttachment } from '../core/media.js';
 import { jsonBlock, jsonView } from './json-view.js';
 import { timeline } from './timeline.js';
@@ -57,10 +57,26 @@ function summary(run, labels) {
   head.appendChild(status);
   head.appendChild(el('span', duration(run.latency_ms), { className: 'num' }));
   head.appendChild(costCell(run.cost.value, run.cost.source, labels));
+  // The same run in roubles: what the project's limit counts. With the rate it
+  // was booked at, and which of the two figures the provider itself named.
+  if (run.cost.rub != null) {
+    const native = run.cost.currency === 'RUB'
+      ? 'Поставщик считает в рублях, доллары получены по курсу'
+      : 'Поставщик считает в долларах, рубли получены по курсу';
+    const rate = run.cost.fx_rate
+      ? native + ' ' + Number(run.cost.fx_rate).toLocaleString('ru-RU')
+        + ' ₽ на ' + run.cost.fx_date
+      : 'Поставщик считает в рублях; курса не было, доллары не посчитаны';
+    head.appendChild(el('span', rub(run.cost.rub), { className: 'num', title: rate }));
+  }
   // The provider's own figure, when it named one. Two numbers apart by more
   // than rounding is the signal a registry rate is stale or incomplete (§7.4).
   const provider = run.cost.provider_value;
-  if (provider != null && provider > 0
+  // Only where the two are in one unit: a rouble provider's `usage.cost` is the
+  // upstream dollar price, not its charge.
+  // Nor where the sum came through a factor: it differs by that factor on purpose.
+  if (provider != null && provider > 0 && run.cost.currency !== 'RUB'
+      && !run.cost.factored
       && run.cost.source !== 'provider' && run.cost.source !== 'provider_notional') {
     const apart = Math.abs((run.cost.value || 0) - provider)
       > Math.max(0.0001, 0.02 * provider);

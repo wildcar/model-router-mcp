@@ -197,6 +197,9 @@ async def summary(core, started_at: float) -> dict[str, Any]:
     waiting = await core.invites.waiting() if core.invites is not None else 0
     if waiting:
         work.append({"text": f"Приглашения ждут ответа: {waiting}", "href": "/invites"})
+    # Roubles need a rate, and a limit needs roubles. Said only where it
+    # matters: a project has a limit, or a connection prices in roubles.
+    work.extend(await _fx_work(core, providers))
     broken = [p for p in provider_rows if p["enabled"] and not p["configured"]]
     for p in broken:
         work.append({
@@ -233,6 +236,29 @@ async def summary(core, started_at: float) -> dict[str, Any]:
         "last_24h": day_totals,
         "work": work,
     }
+
+
+async def _fx_work(core, providers) -> list[dict[str, Any]]:
+    if core.fx is None:
+        return []
+    limited = [p for p in await core.db.list_projects() if p["limit_rub"] is not None]
+    rouble = [p for p in providers if p.currency != "USD"]
+    if not limited and not rouble:
+        return []
+    fx = await core.fx.describe()
+    if fx["current"] is None:
+        return [{
+            "text": "нет курса доллара: расход в рублях не считается, "
+                    "лимиты проектов не работают",
+            "href": "/connections",
+        }]
+    if fx["stale"]:
+        return [{
+            "text": f"курс доллара от {fx['current']['date']}, "
+                    f"ему {fx['age_days']} дн.: обновите или задайте вручную",
+            "href": "/connections",
+        }]
+    return []
 
 
 def _hours_ago(hours: int) -> str:

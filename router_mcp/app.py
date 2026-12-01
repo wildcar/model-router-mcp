@@ -284,6 +284,21 @@ async def catalog_sync_loop(core, interval_seconds: int) -> None:
             logger.warning("Scheduled catalog sync failed", exc_info=True)
 
 
+async def fx_refresh_loop(core, interval_seconds: int) -> None:
+    """Read the Central Bank's daily rate at start and then on a timer.
+
+    The first read happens here and not while the core is built, so a bank
+    that does not answer delays nothing. A failed read is a line in the log:
+    requests go on being booked at the last stored rate.
+    """
+    while True:
+        try:
+            await core.fx.refresh_quietly()
+        except Exception:  # pragma: no cover - the timer must survive anything
+            logger.warning("Scheduled FX refresh failed", exc_info=True)
+        await asyncio.sleep(interval_seconds)
+
+
 async def retention_sweep_loop(core, interval_seconds: int) -> None:
     """Apply the retention policy on a timer.
 
@@ -342,6 +357,12 @@ def build_app(settings: Settings | None = None) -> FastAPI:
             tasks.append(
                 asyncio.create_task(
                     catalog_sync_loop(core, settings.catalog_sync_interval_seconds)
+                )
+            )
+        if core.fx is not None and core.fx.fetches and settings.fx_refresh_interval_seconds > 0:
+            tasks.append(
+                asyncio.create_task(
+                    fx_refresh_loop(core, settings.fx_refresh_interval_seconds)
                 )
             )
         if settings.retention_sweep_interval_seconds > 0:

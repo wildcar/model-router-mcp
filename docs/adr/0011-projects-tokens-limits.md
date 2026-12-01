@@ -1,8 +1,8 @@
 # ADR-0011: A project is the caller — its own token, its own models, its own limit
 
 **Status:** Accepted (owner, 2026-11-26). Waves A, B and C are implemented
-(2026-11-26 to 2026-11-28), and so are invitations (section 7a, 2026-12-02);
-D–G are not.
+(2026-11-26 to 2026-11-28), and so are invitations (section 7a) and wave D
+(both 2026-12-02); E–G are not.
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -560,6 +560,76 @@ aside from it:
   nginx server and install script were written into that host's private admin
   repository, not into `deploy/macos/` here: they name the host. What is
   generic (the pinned `mcp<2`, a hash check without GNU options) is here.
+
+### Wave D as built (2026-12-02)
+
+Where the code settled something this document left open, or went a step
+aside from it:
+
+- **A spent limit stops paid models, not the project.** Section 3 says the
+  month's spend is compared with the limit before the provider is called, and
+  section 6 says local models have no limit. Read together: once the limit is
+  spent, a model that can cost money is refused (`limit_exceeded`), and a
+  local row keeps answering, pinned or picked by the scan: served from an
+  `internal` connection, zero rates with a confirmed origin, priced per
+  request, no factor. The ladder ranges over those rows only. The other
+  reading, refusing every request, is one condition away in
+  `ModelRouter.plan`; the owner has not been asked which he meant.
+- **The order of pricing.** A row's own factor first (`provider`): it is a
+  statement line somebody read. Then a confirmed registry price. Then the
+  connection's default factor (`estimated`): across two measured models it is
+  off by 2.5 times. Then, for a dollar connection, wave B's rule; for a rouble
+  one, `unpriced`.
+- **`cost_usd` of a rouble run is derived**, `cost_rub / rate`, so the dollar
+  reports stay whole; `cost_currency` says which figure is the provider's own.
+  The reconciliation against `usage.cost` leaves rouble rows out: the two
+  numbers are in different units there.
+- **The month is the calendar month in UTC**, because `created_at` is. A
+  boundary that moves with a setting was not built.
+- **Nothing is backfilled.** Rows from before this wave have no `cost_rub`,
+  including the rows of the month it is deployed in: a limit set that month
+  counts from the deployment.
+- **The first read of the rate does not hold the start.** It is the first turn
+  of the timer. A host with no way out runs with `FX_SOURCE=off` and a typed
+  rate. With no rate at all a dollar run has no rouble figure and does not
+  count toward a limit; «Обзор» lists it as soon as a project has a limit or
+  a connection prices in roubles.
+- **A threshold is told once per period and per limit.** Raising a limit
+  mid-month lets its shares be crossed again. A request that crosses two
+  shares at once sends one message, for the higher.
+- **The operator hears of a threshold, not of each refusal.** `limit_exceeded`
+  is logged and kept out of the failure notices: a client that keeps calling
+  would repeat it every cooldown until the month turns.
+- **The first letters to somebody who is not the operator.** They go to the
+  project's `contact_email`, an address the administrator approved with the
+  project, through the same SMTP server; the host alone is enough, the
+  operator's own list is not needed. The letter names the service and says
+  nothing of where its console is.
+- **An approval may carry the limit** (`limit_rub` on
+  `POST /invites/{id}/approve`), so a project that comes in by invitation is
+  bounded before its token can be collected. Not a field of the application.
+- **A factor is the operator's, as a field.** The test of this wave found
+  `/registry/models` handing it to a project token; it is left out there, in
+  `/capabilities`, in the dry run and in a run's breakdown. The ratio of a
+  run's rouble sum to the provider's own `usage.cost` is still there to be
+  divided: both figures were a project's to read before factors, and hiding
+  the provider's figure from it was judged a worse trade.
+- **An independent review before the commit** found, and the same commit
+  fixes: the factor in `cost.breakdown` and in the dry run's wording for a
+  project token; a zero-priced row of an outside provider counted as free
+  past a spent limit, though its adapter may name a sum that is booked (a
+  CLI engine outside a subscription, a row on a subscription pool), which is
+  why «free» became «local» above; a pinned id refused although the project
+  held the same id as a local row; `FX_SOURCE` with an unknown word falling
+  back to calling the bank; a dollar connection with a factor flagged as a
+  mismatch on every row.
+- **Not done:** reading BotHub's statement export back to derive factors and
+  flag drift (section 4); factors beyond the two measured models (open
+  question 1); reserving an estimate so that concurrent requests cannot
+  overshoot together (accepted in «Consequences»).
+- **Not checked live:** a BotHub run booked through a factor on the second
+  installation, against the cabinet's statement; a threshold letter through a
+  real mail server. The Central Bank's feed was read live from the build host.
 
 ## Consequences
 

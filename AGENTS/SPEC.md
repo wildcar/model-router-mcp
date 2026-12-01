@@ -95,7 +95,7 @@ on it; adapters never touch storage/mcp directly.
 43. ✅ A project's grant bounds everything: a pinned pair, automatic selection, the fallback ladder and every list a project can read. [wave A]
 44. ✅ Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one; a registry row may carry `default_params`. See «Providers as rows and the perimeter». Checked live against an Ollama and a hosted gateway (BotHub); a vLLM is still to be checked live, and a gateway's image-model schemas are not mapped. [wave B]
 45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
-46. ⏳ Limits in roubles: `cost_rub` on every log row, a monthly `limit_rub` per project, letters when a threshold is crossed. [wave D]
+46. ✅ Limits in roubles: a provider prices in its own currency (`USD` or `RUB`), a gateway's reported sum is turned into its real debit by a per-model `cost_factor`, every priced log row carries `cost_rub` at the Central Bank's rate of the day, a project may have a monthly `limit_rub`, and a threshold crossed sends one letter. See «Roubles and the monthly limit». [wave D]
 47. ⏳ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. [wave E]
 48. ⏳ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. [wave F]
 49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
@@ -552,7 +552,7 @@ application, missing, offered, resolution, messages}`.
 | `PATCH /invites/{id}` | `note` at any time; `days` (from now, 1–90) while the link is live; `offered` and `application` until a decision |
 | `POST /invites/{id}/link` | a new code; the old link stops working, the application and the thread stay; an expired invitation gets 7 more days |
 | `POST /invites/{id}/messages` | `{text}`: a message in the thread |
-| `POST /invites/{id}/approve` | `{application?, message?}`: create the project and its grant; `application` overrides any field; needs `project_id` and `name` after merging; never returns a token |
+| `POST /invites/{id}/approve` | `{application?, message?, limit_rub?}`: create the project and its grant; `application` overrides any field; needs `project_id` and `name` after merging; `limit_rub` is the administrator's alone (not a field of the application) and gives the project its monthly limit before a token can be collected; never returns a token |
 | `POST /invites/{id}/reject` | `{message?}` |
 | `DELETE /invites/{id}` | revoke; a project created by an approval stays |
 
@@ -743,7 +743,8 @@ are: described by the code and the settings, only switched on and off.
   `cost_source = 'estimated'` and kept in `provider_cost_usd`: for a gateway it
   is the upstream list price, not its own debit (ADR-0011). A row with a
   confirmed price is priced from the registry and the provider's figure stays
-  beside it. Roubles and per-model factors are wave D.
+  beside it. A row or a connection with a `cost_factor` is booked through it
+  instead, see «Roubles and the monthly limit».
 - **`default_params`** on a registry row: a JSON object merged into the payload
   underneath whatever the caller sent (a caller's key replaces the row's key).
   Human-only like `input_map`: a catalog sync never writes it. `model`,
@@ -794,12 +795,135 @@ Not built in this wave: mapping a gateway's image-model schemas
 reranking (owner, 2026-11-28: not routed for now), and everything listed
 below.
 
-### Planned (45–49)
+### Roubles and the monthly limit (46)
 
-- **Limit.** `projects.limit_rub` per calendar month over
-  `request_logs.cost_rub`, checked before the provider is called; a request
-  in flight may overshoot. Thresholds (default 80 and 100 per cent) send one
-  letter each per period.
+Wave D of ADR-0011. Dollars stay what every existing report is counted in;
+roubles are what a limit is counted in.
+
+**Currency of a provider.** `service_providers.currency` is `USD` or `RUB`
+(`USD` for everything this build ships; settable on an `openai-compat` row).
+The rates of a registry row are in its provider's currency, and so is the
+arithmetic `compute_cost` does on them.
+
+**Factors.** `cost_factor` turns the sum a provider reports (`usage.cost`)
+into what it debits, in the provider's currency. BotHub reports the upstream
+list price in dollars and debits roubles, and the ratio differs per model
+(ADR-0011), so the factor lives on the registry row, with a default on the
+connection. Human-only: no catalog sync writes it. For a finished request
+that carried `usage.cost`, in this order:
+
+| The row has | Booked | `cost_source` |
+|---|---|---|
+| its own `cost_factor` | `usage.cost × factor` | `provider` |
+| a confirmed price | the registry arithmetic, as before | `computed` |
+| nothing, the connection has a `cost_factor` | `usage.cost × factor` | `estimated` |
+| nothing, the connection is `USD` | `usage.cost` as it came (wave B) | `estimated` |
+| nothing, the connection is `RUB` | nothing | `unpriced` |
+
+`usage.cost` itself stays in `provider_cost_usd` in every case. A sum booked
+through a factor is marked `pricing_mode = 'provider_factor'` on the row and
+`cost.factored` in the `Run` envelope. The reconciliation («разошлось с
+поставщиком») leaves out such rows, where the two figures differ on purpose,
+and rows whose native currency is not the dollar, where they are in different
+units.
+
+**Two figures on a row.** `request_logs` gains `cost_rub`, `cost_currency`,
+`fx_rate`, `fx_date`:
+
+- a `USD` provider: `cost_usd` is native, `cost_rub = cost_usd × rate`;
+- a `RUB` provider: `cost_rub` is native, `cost_usd = cost_rub / rate`;
+- `fx_rate` / `fx_date` are the rate used and the day it was set for. With no
+  rate known at all `cost_rub` of a dollar row is NULL and `cost_usd` of a
+  rouble row is 0; «Обзор» lists that as work to do;
+- `unpriced`, `cost_unknown` and failed rows carry no `cost_rub`: a gap is not
+  a zero. Rows written before this wave have none either, nothing is
+  backfilled.
+
+**The rate.** `fx_rates(date, usd_rub, source, fetched_at)`. With
+`FX_SOURCE=cbr` (the default; any word other than `cbr` and `off` stops the
+start) the service reads the Central Bank's daily feed
+(`FX_CBR_URL`) right after start and every `FX_REFRESH_INTERVAL_SECONDS` (6
+hours), without holding the start back, and keeps one row per date the feed
+names. `FX_SOURCE=off` never calls out. A
+request is priced at the latest rate dated on or before its day, else at the
+earliest later one. The operator may type a rate for a date (`source =
+'manual'`); a later successful read of the same date replaces it.
+
+**The limit.** `projects.limit_rub` (NULL = none) bounds a calendar month, UTC,
+of the project's `cost_rub` over rows whose source is real money (`computed`,
+`provider`, `manual`, `estimated`, `amortized`; never `provider_notional`).
+
+- Checked when the request is planned, before any provider is called. A
+  request already in flight may overshoot; nothing is reserved.
+- Spent means `spent >= limit`. From then on a model that can cost money is
+  refused with `limit_exceeded` (402, not retriable, `hint = {kind:
+  "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see:
+  "get_project"}`), pinned or not, before any fallback policy is looked at.
+- A local model keeps answering: the owner's rule is that local models have
+  no limit. Local means all four of: served from an `internal` connection,
+  every rate zero with a confirmed origin, priced per request, no
+  `cost_factor`. A zero-priced row of an outside provider is not one: the
+  provider may name a sum of its own for the run, and that sum is booked.
+- An unpinned request and the fallback ladder range over those rows only;
+  when the project holds none for the task the answer is `limit_exceeded`,
+  and when it holds one that is switched off the answer is about the provider.
+- A pinned id that the project also holds as a local row is served from that
+  row, the way an inside row is taken for a perimeter-only project.
+- `limit_rub = 0` is a project that may only use free models.
+- The built-in `console` project has no limit and cannot be given one.
+- A `limit_exceeded` refusal is logged like any other failure and is not sent
+  to the operator's channels: the threshold notice below already said it, once.
+
+**Thresholds.** `projects.alert_thresholds`, per cent of the limit, `"80,100"`
+by default, `""` for none. After a priced request the month's spend is
+compared with each; a threshold crossed for the first time in this period and
+at this limit (`project_alerts`, so a raised limit can be crossed again)
+sends, once:
+
+- a letter to the project's `contact_email` through the SMTP server of
+  «Оповещения» (`NOTIFY_SMTP_HOST`; the letter does not need
+  `NOTIFY_EMAIL_TO`). It names the project, the share, the two sums, the
+  period and what happens at the limit. No address of the console;
+- a notice to the operator's channels under the code `limit_threshold`
+  (`NOTIFY_MUTE_CODES` silences it).
+
+With no SMTP server or no address the letter is skipped and the operator's
+notice says so.
+
+**What a project reads.** `get_project` / `GET /api/v1/project` add
+`limit_rub`, `spent_rub`, `limit_left_rub` (NULL without a limit),
+`period_start`, `period_end`, `alert_thresholds`. A finished run carries
+`cost_rub` next to `cost_usd` (MCP) and `cost.rub`, `cost.currency`,
+`cost.fx_rate`, `cost.fx_date` in the `Run` envelope; `cost.breakdown` is in
+`cost.currency`. `/usage` adds `confirmed_rub`, `unconfirmed_rub`,
+`total_rub` per bucket and in the totals; `get_usage` adds `total_cost_rub`.
+The estimate of a dry run carries `currency`; for a model booked through a
+factor it has no `value` and says the cost is known after the answer.
+
+A project is not shown a factor or a connection's currency anywhere: not in
+the model lists, `/capabilities`, the dry run, or a run's `cost.breakdown`
+(where the factor term is folded into one total for a project token). It can
+still divide `cost.rub` by `cost.provider_value`; both were a project's to read
+before factors existed, and the ratio is left derivable on purpose.
+
+| Endpoint (operator only) | Does |
+|---|---|
+| `POST /projects`, `PATCH /projects/{id}` | accept `limit_rub` (number or null) and `alert_thresholds` (list of whole per cents, 1 to 100) |
+| `GET /projects`, `GET /projects/{id}` | `spend` = `{limit_rub, spent_rub, limit_left_rub, period_start, period_end}`; the card also lists `unfactored`, the granted pairs whose spend cannot reach the limit (a `RUB` connection, no factor on the row or the connection, no confirmed price) |
+| `POST /registry/providers`, `PATCH /registry/providers/{id}` | accept `currency` and `cost_factor` (positive number or null) on an `openai-compat` row |
+| `PATCH /registry/models/{provider}/{model}` | accepts `cost_factor` (positive number; null clears) |
+| `GET /fx` | the rate in force today, its date and source, how old it is, the last failed read, the last 30 rows |
+| `PUT /fx` | `{usd_rub, date?}`: a rate typed by hand |
+| `POST /fx/refresh` | read the feed now; answers the row or the failure |
+
+Console: «Проекты» shows spent and limit in the list and has «Лимит в месяц,
+₽» and «Пороги писем, %» on the card; «Подключения» has «Валюта» and
+«Множитель» on an editable row and the rate with «Обновить» and a field for a
+manual value; a model card has «Множитель к сумме поставщика»; the journal
+shows roubles beside dollars; «Приглашения» has «Лимит в месяц при одобрении».
+
+### Planned (47–49)
+
 - **Rent.** A provider paid by the month logs its requests at zero with
   `cost_source='rent'`; the month's close writes each project's share. Rent
   is shown beside spend and is not part of the limit.
@@ -807,8 +931,8 @@ below.
   `get_request`, `reply_request` as MCP tools and under `/api/v1/project`.
   The operator's actions: approve, approve with edits, reject, reply.
 
-Error codes, in the existing envelope. The first five are live; the rest
-arrive with their waves.
+Error codes, in the existing envelope. The first six are live; `provider_busy`
+arrives with wave F.
 
 | Code | Status | Raised when |
 |---|---|---|
@@ -817,7 +941,7 @@ arrive with their waves.
 | `operator_only` | 403 | a project token on an administrative endpoint |
 | `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project"}` (wave E adds `request_change`) |
 | `outside_perimeter` | 403 | a `perimeter_only` project pinned a pair served from an external provider, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, see: "get_project"}` |
-| `limit_exceeded` | 402 | the month's `limit_rub` is spent; not retriable; `hint` has limit, spent, period end |
+| `limit_exceeded` | 402 | the month's `limit_rub` is spent and the model asked for can cost money (or the project holds no free one for the task); not retriable; `hint` is `{kind: "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see: "get_project"}` |
 | `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`; retriable, `retry_after_s` |
 
 ## Web contract (18–20)
@@ -1415,6 +1539,11 @@ and accounting has one rule.
 | `amortized` | spread across a subscription pool |
 | `cost_unknown` | a read timeout: probably executed and billed, never reported |
 
+Since wave D of ADR-0011 the sum is counted in the provider's currency and then
+stated in both dollars and roubles (`settle`), and `provider` also covers a
+reported sum multiplied by a row's own `cost_factor`. See «Roubles and the
+monthly limit».
+
 A zero somebody confirmed (a `:free` model) is a price. A zero nobody filled in
 is a gap — `price_is_unknown` and `is_free` turn on price provenance, not on the
 digits, which is what kept three of the five modalities billing at nothing.
@@ -1579,9 +1708,12 @@ router_mcp/
                        deadline), local_uvdoc (page unwarping, ONNX/OpenCV)
   registry/            models (RegistryModel), service (per-provider catalog sync)
   routing/router.py    ModelRouter.resolve + dispatch
-  accounting/cost.py   compute_cost
+  accounting/          cost (compute_cost, factors, settle: one run in two
+                       currencies), fx (the daily USD/RUB rate: Central Bank
+                       feed, manual value)
   projects/            service (projects, tokens, the grant), invites (one-time
-                       links, the application, the thread, approval)
+                       links, the application, the thread, approval), limits
+                       (the month's spend against `limit_rub`, thresholds)
   storage/database.py  aiosqlite schema + CRUD + logging + usage; projects and
                        invites are mixins beside it
   blobs/store.py       on-disk blob store

@@ -8,6 +8,7 @@ what the three share and what the console's «Проекты» screen administer
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import secrets
 import time
@@ -21,11 +22,13 @@ from router_mcp.domain.errors import (
     ProjectSuspended,
     Unauthenticated,
 )
+from router_mcp.projects.limits import LimitWatch
 from router_mcp.storage.database import Database
 from router_mcp.storage.projects import (
     LOG_SOURCE_FIELDS,
     PROJECT_STATUSES,
     ProjectRecord,
+    parse_thresholds,
 )
 
 TOKEN_PREFIX = "mrp_"
@@ -60,9 +63,45 @@ def _clean(value: Any) -> str | None:
     return text or None
 
 
+def _limit(value: Any) -> float | None:
+    """Roubles a month, or None for no limit. Zero is a limit: free models only."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        number = float(str(value).replace(",", ".").replace(" ", ""))
+    except ValueError as exc:
+        raise BadRequest("Лимит задаётся числом: рублей в месяц") from exc
+    if isinstance(value, bool) or not math.isfinite(number) or number < 0:
+        raise BadRequest("Лимит: ноль или больше рублей в месяц, пустое значение снимает его")
+    if number > 1e9:
+        raise BadRequest("Лимит больше миллиарда рублей в месяц: проверьте число")
+    return round(number, 2)
+
+
+def _thresholds(value: Any) -> str:
+    """Whole per cents of the limit, stored comma-joined; empty means no letters."""
+    if value is None:
+        return ""
+    parts = value.split(",") if isinstance(value, str) else list(value)
+    cleaned: set[int] = set()
+    for part in parts:
+        text = str(part).strip()
+        if not text:
+            continue
+        if isinstance(part, bool) or not text.isdigit() or not 1 <= int(text) <= 100:
+            raise BadRequest(
+                f"Пороги писем: целые проценты от 1 до 100, получено {text!r}"
+            )
+        cleaned.add(int(text))
+    if len(cleaned) > 10:
+        raise BadRequest("Порогов писем не больше десяти")
+    return ",".join(str(n) for n in sorted(cleaned))
+
+
 class ProjectService:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, limits: LimitWatch | None = None) -> None:
         self._db = db
+        self._limits = limits or LimitWatch(db)
         self._touched: dict[int, float] = {}
         self._live: set[str] = set()
         self._live_read_at: float | None = None
@@ -94,6 +133,7 @@ class ProjectService:
             operator=False,
             all_models=project.all_models,
             perimeter_only=project.perimeter_only,
+            limit_rub=project.limit_rub,
             app_url=project.app_url,
             app_name=project.app_name,
         )
@@ -137,6 +177,11 @@ class ProjectService:
             "app_name": project.app_name,
             "all_models": project.all_models,
             "perimeter_only": project.perimeter_only,
+            # The month so far, in roubles, against the limit when there is
+            # one: a client that reads this can slow down before a 402 does it
+            # for it. `limit_rub` and `limit_left_rub` are null without a limit.
+            **(await self._limits.budget_of(project)).as_dict(),
+            "alert_thresholds": parse_thresholds(project.alert_thresholds),
             "models": [
                 {
                     "provider": m["service_provider_id"],
@@ -184,6 +229,8 @@ class ProjectService:
             # «Прогон» with no screen left to undo it from; and its runs go out
             # as the router itself, so a site or an application name set here
             # would be a field that changes nothing.
+            # A limit as well: the console is the operator's own hands, and a
+            # spent limit there would stop «Прогон» for the person who sets it.
             fixed = sorted(set(fields) - {"name", "contact_email"})
             if fixed:
                 raise BadRequest(
@@ -221,6 +268,10 @@ class ProjectService:
                 out[key] = str(value or "").strip()
             elif key == "perimeter_only":
                 out[key] = 1 if value else 0
+            elif key == "limit_rub":
+                out[key] = _limit(value)
+            elif key == "alert_thresholds":
+                out[key] = _thresholds(value)
             else:
                 out[key] = _clean(value)
         return out

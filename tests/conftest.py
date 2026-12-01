@@ -8,11 +8,18 @@ rather than building a second app that would fail on the second lifespan.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 from router_mcp.app import build_app
 from router_mcp.config import Settings
+
+# Several modules build an app of their own, and building one reads the dollar
+# rate from the Central Bank's server unless told not to. Set for the process,
+# before any `Settings` is made: no test may depend on that server answering.
+os.environ["FX_SOURCE"] = "off"
 
 
 @pytest.fixture(scope="session")
@@ -41,6 +48,9 @@ def client(app_db_path, tmp_path_factory):
         # answered text, a chat run in the suite reached the live ChatGPT backend.
         CODEX_AUTH_PATH=None,
         CATALOG_SYNC_INTERVAL_SECONDS=0,
+        # The Central Bank's feed is a real server too; the rate is tested on
+        # its own with a fake one (tests/test_limits.py).
+        FX_SOURCE="off",
         # The console login is tested on its own app (test_web_login.py).
         WEB_AUTH_HTPASSWD=None,
     )
