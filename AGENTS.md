@@ -21,7 +21,8 @@ request/response logging, cost accounting, and a web test+admin console.
 | `AGENTS.md` | This entrypoint. Workflow, rules, map. |
 | `CLAUDE.md` | Compatibility pointer to `AGENTS.md`. |
 | `AGENTS/SPEC.md` | Functional specification — source of truth for product behavior. |
-| `AGENTS/STATE.md` | Current snapshot: goal, now, next, open questions, deferred. Overwritten each iteration. |
+| `AGENTS/STATE.md` | Current snapshot: goal, now, next, open questions, deferred. Overwritten each iteration; kept under ~150 lines. |
+| `AGENTS/archive/` | Frozen copies of files that outgrew their role (`STATE-until-2026-12-01.md`). Not maintained; read only for the detail of a past check. |
 | `AGENTS/HISTORY.md` | Append-only iteration log, newest first. Read only the top few entries. |
 | `AGENTS/ENV.md` | Host, tools, credentials, command cheat-sheet. Read on demand. |
 | `README.md` | Public-facing readme: what the project is, how to run it locally. |
@@ -44,7 +45,7 @@ For every iteration that changes code or behavior:
 
 1. If the functional contract changes — update `AGENTS/SPEC.md` first.
 2. Make the changes.
-3. Overwrite `AGENTS/STATE.md` to reflect the new current state.
+3. Overwrite `AGENTS/STATE.md` to reflect the new current state: rewrite, do not append. A shipped item leaves the file at the next iteration; its record is the `HISTORY.md` entry.
 4. Prepend a new entry to `AGENTS/HISTORY.md` using the format below.
 5. Commit and push after successful verification.
 
