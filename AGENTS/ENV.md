@@ -15,8 +15,13 @@ Update whenever a new tool, credential, or host-specific quirk is learned.
 - **Second installation (since 2026-11-28)**: a macOS host in a corporate
   network. No systemd and no passwordless sudo there: a LaunchDaemon runs a
   separate service copy of this repository on the loopback, behind the host's
-  nginx. Its addresses, names, templates and runbook are kept in that host's
-  private admin repository and never in this one (this repository is public).
+  nginx. Its addresses, names, templates and runbook are kept in the work half
+  of the owner's `toolbox` checkout: a separate private repository cloned into
+  `work/` there, with that host's section under `work/hosts/` (the table in
+  `work/hosts/README.md` tells which one; until 2026-11-29 it was a separate
+  admin repository, on 2026-11-29 and 30 a section of `toolbox` itself), and
+  never in this one (this repository is public). Model servers that
+  installation calls have their own sections beside it.
   Everything below about `/opt`, `modelrouter` and systemd describes the Linux
   host only.
 
