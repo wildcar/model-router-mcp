@@ -192,6 +192,11 @@ async def summary(core, started_at: float) -> dict[str, Any]:
                 else ", из закреплённых не работает ни один"
             )
         work.append({"text": text, "href": "/models"})
+    # Somebody holds an invitation and waits: an application to decide, or a
+    # question in its thread nobody answered.
+    waiting = await core.invites.waiting() if core.invites is not None else 0
+    if waiting:
+        work.append({"text": f"Приглашения ждут ответа: {waiting}", "href": "/invites"})
     broken = [p for p in provider_rows if p["enabled"] and not p["configured"]]
     for p in broken:
         work.append({

@@ -32,7 +32,7 @@ from router_mcp.config import Settings
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.notify.service import Notifier, build_notifier
-from router_mcp.projects import ProjectService
+from router_mcp.projects import InviteService, ProjectService
 from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
@@ -75,6 +75,9 @@ class AppCore:
     # Who may call and what they were granted (ADR-0011). The gate asks it
     # whose token arrived; «Проекты» administers through it.
     projects: ProjectService | None = None
+    # How a project that does not exist yet asks to: one-time links issued by
+    # the administrator (ADR-0011, §7a).
+    invites: InviteService | None = None
     # Providers created in the console (`openai-compat` rows). It adds to and
     # replaces entries of `adapters` while the service runs.
     provider_rows: ProviderRows | None = None
@@ -532,6 +535,7 @@ async def build_core(settings: Settings) -> AppCore:
             "a project token like any other. Remove it from .env."
         )
 
+    projects = ProjectService(db)
     core = AppCore(
         settings=settings,
         db=db,
@@ -539,7 +543,8 @@ async def build_core(settings: Settings) -> AppCore:
         registry=registry,
         router=router,
         adapters=adapters,
-        projects=ProjectService(db),
+        projects=projects,
+        invites=InviteService(db, projects, notify=notifier.invite_event),
         provider_rows=provider_rows,
         notifier=notifier,
     )

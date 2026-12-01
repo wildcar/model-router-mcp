@@ -41,9 +41,12 @@ LOGIN_PATH = "/login"
 # stylesheets before anyone is signed in. /mcp is not here: it is never open,
 # it takes a project token (see GateMiddleware in app.py). /llms.txt and
 # /.well-known/ tell a caller without credentials how to get in and nothing
-# else (web/discovery.py).
+# else (web/discovery.py). An invitation link carries its own credential, the
+# code in the address, and is checked by its handler (web/invites.py).
 OPEN_PATHS = ("/health", LOGIN_PATH, "/static/app.css", "/llms.txt")
-OPEN_PREFIXES = ("/public/blobs/", "/static/css/", "/.well-known/")
+OPEN_PREFIXES = (
+    "/public/blobs/", "/static/css/", "/.well-known/", "/invite/", "/api/v1/invite/",
+)
 
 
 def is_open_path(path: str) -> bool:

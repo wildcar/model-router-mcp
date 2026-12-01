@@ -37,8 +37,10 @@ from router_mcp.web.auth import (
     is_open_path,
     login_redirect,
 )
-from router_mcp.web.pages import pages_router
+from router_mcp.web.brake import Brake
 from router_mcp.web.discovery import discovery_router
+from router_mcp.web.invites import invite_admin_router, invite_router, mask_code
+from router_mcp.web.pages import pages_router
 from router_mcp.web.views import error_response
 
 logger = logging.getLogger(__name__)
@@ -111,7 +113,9 @@ class GateMiddleware:
       `console`.
     - a console page takes the session; without one it redirects to /login.
     - `/health`, `/login`, the login page's stylesheets, the signed blob
-      links, `/llms.txt` and `/.well-known/*` stay open.
+      links, `/llms.txt` and `/.well-known/*` stay open. So do the invitation
+      links, `/invite/<code>` and `/api/v1/invite/<code>`: the code is their
+      credential and their own handlers check it.
 
     The resolved caller is published in a ContextVar for the handler; what a
     project token may then *do* is the handler's side (`web/access.py`) and
@@ -302,6 +306,8 @@ def build_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="model-router-mcp", lifespan=lifespan)
     app.state.web_auth = WebAuth.from_settings(settings)
+    # Wrong invitation codes, counted per address (web/invites.py).
+    app.state.invite_brake = Brake()
 
     async def authenticate(token: str) -> Caller:
         # Looked up per request: the core is built in the lifespan, after the
@@ -326,7 +332,8 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         """
         logger.info(
             "API error %s %s -> %s (%s)",
-            request.method, request.url.path, exc.code, exc,
+            # An invitation's code is in its address and must not reach the log.
+            request.method, mask_code(request.url.path), exc.code, exc,
         )
         return error_response(exc)
 
@@ -348,6 +355,8 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     # break mid-session.
     app.include_router(api_router, prefix="/api/v1")
     app.include_router(api_router, prefix="/api", include_in_schema=False)
+    app.include_router(invite_admin_router, prefix="/api/v1")
+    app.include_router(invite_router)
     app.include_router(blob_router)
     app.include_router(auth_router)
     app.include_router(discovery_router)

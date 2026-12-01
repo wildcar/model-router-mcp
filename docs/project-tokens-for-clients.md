@@ -8,6 +8,11 @@ Reasoning: `docs/adr/0011-projects-tokens-limits.md`. Contract:
 only. A call without one answers 401 until the client is switched; there was
 no transition period. Get your token from the operator.
 
+Since 2026-12-02 a new project comes in by invitation: the operator sends a
+one-time link, you (or your agent) fill in an application at it, and once it
+is approved the token is collected at the same link, once. The operator does
+not see the token. `AGENTS/SPEC.md` → «Invitations».
+
 ## What changes
 
 1. **Each application is a project with its own token.** The token looks like
@@ -37,7 +42,8 @@ no transition period. Get your token from the operator.
 ## Check your token first
 
 A caller that has no token yet reads `https://<router>/llms.txt`: it is open
-and says where `/mcp` is, which header to send and who issues the token. Every
+and says where `/mcp` is, which header to send and that access is by the
+operator's invitation. Every
 401 points there (`hint.see`).
 
 ```bash

@@ -7,7 +7,9 @@ answers a plain 404, because an MCP client that meets a 401 looks there for
 OAuth metadata and used to be redirected to the login page instead.
 
 Neither says anything about the installation: no version, no providers, no
-models, no tool list. That is behind the token, like the rest.
+models, no tool list. That is behind the token, like the rest. How access is
+obtained is said in one sentence, by invitation, without naming who to ask:
+the open text carries no contact (ADR-0011, §7a).
 """
 
 from __future__ import annotations
@@ -65,9 +67,13 @@ A client configuration, in the form most MCP clients read:
 }}
 ```
 
-## Getting a token
+## Getting access
 
-A token is issued by the operator of this installation in the web console (`{base}/login`, section «Проекты»), one project per application, and is shown once. It cannot be obtained through the API: if you are an agent without one, ask the person you work for.
+Access is by invitation from the administrator of this installation. Nothing here takes a request for one: there is no sign-up, no application form and no contact address on this server.
+
+An invitation is a one-time link, `{base}/invite/<code>`, that the administrator gives to a person. Whoever holds it fills in an application there, may ask the administrator questions in a thread, and once the application is approved collects the project's token at the same link. The token is shown once.
+
+If you are an agent and were handed such a link, read `{base}/api/v1/invite/<code>` with the same code: it is JSON and says which fields to fill in, which of them you must ask the person you work for, and what to do next. With neither a token nor a link there is nothing to do here: ask the person you work for.
 
 ## With a token
 

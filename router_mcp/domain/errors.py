@@ -126,6 +126,26 @@ class OutsidePerimeter(RouterError):
     http_status = 403
 
 
+class InviteExpired(RouterError):
+    """The invitation in the link has run out (ADR-0011, §7a).
+
+    Said in so many words, unlike a revoked or a mistyped one, which answer
+    `not_found`: whoever holds a real link should learn that the way out is a
+    new one, and a stranger without a link learns nothing either way.
+    """
+
+    code = "invite_expired"
+    http_status = 410
+
+
+class TooManyAttempts(RouterError):
+    """Too many wrong codes from one address; nothing is looked up for a while."""
+
+    code = "too_many_attempts"
+    http_status = 429
+    retriable = True
+
+
 class ImageTooLarge(BadRequest):
     """An input image above the pixel cap a local model will decode.
 

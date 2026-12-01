@@ -1,7 +1,8 @@
 # ADR-0011: A project is the caller — its own token, its own models, its own limit
 
-**Status:** Accepted (owner, 2026-11-26). Wave A is implemented and deployed
-(2026-11-26); B–G are not.
+**Status:** Accepted (owner, 2026-11-26). Waves A, B and C are implemented
+(2026-11-26 to 2026-11-28), and so are invitations (section 7a, 2026-12-02);
+D–G are not.
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -300,6 +301,99 @@ replied to, resolved; a spend threshold crossed (once per threshold per
 period); a token issued or revoked (never the token itself); a project about to
 expire. The operator hears about a new request through the existing channels.
 
+### 7a. Invitations: how a project that does not exist yet asks (2026-12-02)
+
+Section 7 is for a project that already has a token. How the project itself
+comes to be was not designed: the operator created it in the console and passed
+the token on by hand, through a messenger. Decided with the owner on
+2026-12-02, built the same day, ahead of wave D, because there is nothing to
+test a limit on until projects exist.
+
+**No open application.** An earlier draft had a form anyone could fill in. The
+personal server is reachable from the internet, and an open form there is a
+queue anyone can flood and, the moment it confirms by mail, a way to make this
+server write to strangers. So nobody can ask the service for access. What the
+service says without a token (`/llms.txt`, the login page) is one sentence:
+access is by invitation from the administrator. It names no person and no
+address; how to reach the administrator is known to whoever should have an
+invitation.
+
+**The invitation.** The administrator issues a one-time link,
+`/invite/<code>`, to someone they already decided to talk to. The code is
+`mri_` + 32 random bytes, shown once and stored as a hash, like a token. It
+lives 7 days by default (1 to 90), can be extended, replaced (the old link
+dies, the application and the thread stay) or revoked. The holder of the link
+fills in an application, may ask the administrator questions in a thread, and
+once the administrator approves collects the project's token at the same link,
+once. The administrator never sees the token; no letter carries it; the
+service writes to nobody.
+
+```
+project_invites          id, code_hash, prefix, status, note, offered_json,
+                         application_json, resolution_json, project_id, created_by,
+                         created_at, expires_at, submitted_at, resolved_by,
+                         resolved_at, claimed_at
+project_invite_messages  id, invite_id, author (applicant|admin), author_name,
+                         text, created_at
+```
+
+`status`: `open` (being filled in) → `submitted` → `approved` (the project
+exists, the token is not collected) → `claimed`; or `rejected`; or `revoked`.
+A live link past `expires_at` answers `invite_expired` (410); a revoked one
+answers exactly like a code that never existed (404).
+
+**Both sides are worked by a program as well as by hand.** This was the
+owner's requirement: an invitation is prepared and an application is processed
+by a model too, asking a person only what it cannot know.
+
+- The administrator's side is `/api/v1/invites` under the console session:
+  issue, edit (note, deadline, offered models, any field of the application),
+  reply, approve, reject, revoke, new link. The «Приглашения» screen is built
+  on these calls and adds nothing to them, so an agent signed in to the
+  console does the same work and asks the administrator what it lacks. A
+  project token is refused (`operator_only`).
+- The applicant's side is `/api/v1/invite/<code>`, with the code as the only
+  credential: read (fields, offered models, the draft, the thread, the state,
+  the actions allowed now and the next step in words), save the draft in
+  parts, ask, submit, collect the token. Every field is marked `person` or
+  `either`: what an agent must ask the person it works for and what it may
+  work out itself. `/invite/<code>` is the same thing as a page for a person:
+  plain forms and no script, because the console's modules are behind the
+  sign-in.
+
+**What an applicant sees of the installation** is what the administrator put
+into the invitation: the models offered, with their tasks and whether each is
+inside the perimeter. Nothing else, so the rule "no map before the token"
+holds for everyone who was not invited. With no models offered the applicant
+describes the work in words and the administrator picks.
+
+**Approval** creates the project and its grant in one call and records what
+was actually granted next to what was asked; the administrator's edits to any
+field win. It is always a separate act: an invitation that was filled in does
+not turn into a token by itself. No token is issued at approval. The holder
+collects it; the state changes to `claimed` under the write lock before the
+token is issued, so two requests at the same moment get one token between
+them.
+
+**Guards.** A wrong code is counted per client address; after ten in ten
+minutes that address is not looked up at all (429). A body is read up to
+64 KB. An invitation carries at most 50 messages from the applicant, 4000
+characters each. A notice to the administrator's channels (submitted, a new
+message, token collected) is throttled per invitation and carries nothing the
+applicant typed. The page sends `no-store`, `no-referrer` and a
+Content-Security-Policy that loads its two stylesheets and nothing else.
+
+**Accepted.** The code travels in an address, so the web server in front
+writes it to its access log; the application's own log does not (the path is
+masked, `uvicorn.access` is quiet). A link is short-lived and is spent when
+the token is collected. Letters to `contact_email` remain wave E.
+
+**How this meets wave E.** These are tables of their own, not the
+`project_requests` / `project_messages` of section 1: a request there belongs
+to a project and an invitation has none yet. After approval the invitation row
+carries `project_id`, and when «Заявки» is built it shows the invitation's
+application and thread as the first entry of that project's history.
+
 ### 8. A second installation, on macOS
 
 The target is an Apple Silicon Mac that already runs other services under
@@ -326,6 +420,7 @@ launchd. Its inventory stays with the operator, not in this repository.
 | B | `openai-compat` instances, `perimeter`, BotHub, Ollama | unchanged |
 | C | `deploy/macos/`, first start on the mini | unchanged |
 | D | currency, `cost_rub`, `limit_rub`, threshold letters | limits available, unset |
+| 7a | invitations: one-time links, the application, the thread, «Приглашения» (built 2026-12-02, ahead of D) | available; a new project comes in by invitation |
 | E | requests, thread, «Заявки», letters | available |
 | F | cap, queue, load probe, priority | unchanged (no capped providers) |
 | G | rent, month close; OAuth subscriptions on the same mechanism | codex/claude subscriptions allocatable |

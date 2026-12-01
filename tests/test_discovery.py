@@ -65,7 +65,18 @@ def test_llms_txt_is_open_and_says_how_to_connect(client):
     assert "Streamable HTTP" in text
     assert "Authorization: Bearer" in text
     assert "no OAuth" in text
-    assert "«Проекты»" in text
+
+
+def test_llms_txt_says_access_is_by_invitation_and_names_no_contact(client):
+    text = client.get(
+        "/llms.txt", headers={"host": "mr.example.org", "x-forwarded-proto": "https"}
+    ).text
+    assert "by invitation from the administrator" in text
+    assert "https://mr.example.org/invite/<code>" in text
+    assert "https://mr.example.org/api/v1/invite/<code>" in text
+    # Who the administrator is, and where to write, is not said here.
+    assert "@" not in text
+    assert "mailto" not in text and "telegram" not in text.lower()
 
 
 def test_llms_txt_names_nothing_of_the_installation(client):
@@ -137,6 +148,8 @@ def test_login_page_points_programs_at_llms_txt(client):
     page = client.get("/login").text
     assert 'href="/llms.txt"' in page
     assert "MCP" in page
+    assert "по приглашению администратора" in page
+    assert "@" not in page
 
 
 def test_an_explicit_hint_is_kept():

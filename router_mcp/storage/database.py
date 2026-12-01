@@ -28,6 +28,7 @@ from router_mcp.domain.caller import CONSOLE_PROJECT_ID
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.registry.models import PriceSchedule, RegistryModel
+from router_mcp.storage.invites import INVITES_SCHEMA, InviteTables
 from router_mcp.storage.projects import PROJECTS_SCHEMA, ProjectTables
 
 
@@ -364,7 +365,7 @@ def _json_object(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-class Database(ProjectTables):
+class Database(ProjectTables, InviteTables):
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
@@ -546,6 +547,7 @@ class Database(ProjectTables):
                 CREATE INDEX IF NOT EXISTS idx_registry_models_sp ON registry_models(service_provider_id, is_active);
                 """
                 + PROJECTS_SCHEMA
+                + INVITES_SCHEMA
             )
             await conn.commit()
         await self._add_missing_columns()

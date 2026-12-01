@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Приглашение — Model Router</title>
+  <link rel="stylesheet" href="/static/css/tokens.css?v={{ version }}">
+  <link rel="stylesheet" href="/static/app.css?v={{ version }}">
+</head>
+<body class="invite-page">
+  {# The applicant's side of an invitation (ADR-0011, §7a). Plain forms and no
+     script: the page is open to whoever holds the link, and the console's
+     modules are behind the sign-in. A program reads the same thing as JSON at
+     the address in the note below. #}
+  <main>
+  {% if gone %}
+    <section class="card">
+      <h1>Model Router</h1>
+      <p class="err" role="alert">{{ gone }}</p>
+    </section>
+  {% else %}
+    <section class="card">
+      <h1>Приглашение в Model Router</h1>
+      <p class="invite-state">{{ state_words }}
+        <span class="muted">· ссылка действует до {{ invite.expires_at[:10] }}</span></p>
+      {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
+      <p class="hint">Программам и агентам: то же самое в JSON по адресу
+        <code>{{ api_url }}</code>. Там описаны поля, действия и следующий шаг.</p>
+    </section>
+
+    {% if token %}
+    <section class="card">
+      <h2>Токен проекта {{ token.project_id }}</h2>
+      <p class="warn">Токен показан один раз. Скопируйте его сейчас: после закрытия
+        страницы его не покажет никто, и администратор тоже.</p>
+      <input class="mono invite-token" readonly value="{{ token.token }}" aria-label="Токен проекта">
+      <p class="hint">Запишите его в настройки приложения. В чат, письмо и журнал его не кладут.</p>
+      <h3>Как подключиться</h3>
+      <pre class="mono invite-pre">{
+  "mcpServers": {
+    "model-router": {
+      "type": "http",
+      "url": "{{ base }}/mcp",
+      "headers": {"Authorization": "Bearer {{ token.token }}"}
+    }
+  }
+}</pre>
+      <p class="hint">REST: <code>{{ base }}/api/v1</code> с тем же заголовком. Первым
+        вызовом проверьте токен: инструмент <code>get_project</code> или
+        <code>GET /api/v1/project</code>.</p>
+    </section>
+    {% endif %}
+
+    {% if invite.status == 'approved' and not token %}
+    <section class="card">
+      <h2>Заявка одобрена</h2>
+      {% if invite.resolution %}
+      <p>Проект <code>{{ invite.resolution.project_id }}</code>, моделей выдано:
+        {{ invite.resolution.models | length }}.</p>
+      {% if invite.resolution.models %}
+      <ul class="invite-list">
+        {% for m in invite.resolution.models %}<li class="mono">{{ m.provider }} / {{ m.model_id }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+      {% endif %}
+      <form method="post" action="/invite/{{ code }}/token">
+        <p class="warn">Токен будет показан один раз, на следующей странице. Нажимайте,
+          когда готовы его сохранить.</p>
+        <button type="submit" class="primary">Получить токен</button>
+      </form>
+    </section>
+    {% endif %}
+
+    {% if invite.status == 'claimed' and not token %}
+    <section class="card">
+      <h2>Приглашение использовано</h2>
+      <p>Токен проекта <code>{{ invite.project_id }}</code> уже получен по этой ссылке.
+        Показать его второй раз нельзя. Если он потерян, попросите у администратора новый.</p>
+    </section>
+    {% endif %}
+
+    {% if invite.status in ('open', 'submitted', 'rejected') %}
+    <section class="card">
+      <h2>Заявка</h2>
+      {% set locked = invite.status != 'open' %}
+      {% if invite.status == 'submitted' %}
+      <p class="hint">Заявка отправлена. Изменить её здесь уже нельзя: напишите
+        администратору ниже, он поправит сам.</p>
+      {% elif invite.status == 'open' and missing %}
+      <p class="hint">Чтобы отправить, заполните:
+        {% for name in missing %}«{{ labels.get(name, name) }}»{{ ", " if not loop.last }}{% endfor %}.</p>
+      {% endif %}
+      <form method="post" action="/invite/{{ code }}">
+        <fieldset class="invite-fields" {{ 'disabled' if locked }}>
+        <label>Название проекта
+          <input name="name" maxlength="200" value="{{ application.name or '' }}" autocomplete="off">
+        </label>
+        <label>Идентификатор
+          <input name="project_id" maxlength="40" value="{{ application.project_id or '' }}"
+                 autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="my-project">
+          <span class="under">Необязательно. Латиница в нижнем регистре, цифры и дефис.
+            Попадает в журнал, поменять потом нельзя. Администратор может выбрать другой.</span>
+        </label>
+        <label>Почта для связи
+          <input name="contact_email" type="email" maxlength="200"
+                 value="{{ application.contact_email or '' }}" autocomplete="email">
+        </label>
+        <label>Назначение
+          <textarea name="purpose" rows="4" maxlength="4000">{{ application.purpose or '' }}</textarea>
+          <span class="under">Что делает проект и зачем ему модели. Одного абзаца хватит.</span>
+        </label>
+
+        <div class="invite-group">
+          <span class="invite-legend">Задачи</span>
+          <div class="invite-checks">
+          {% for task in tasks %}
+            <label class="check"><input type="checkbox" name="tasks" value="{{ task }}"
+              {{ 'checked' if task in (application.tasks or []) }}> <span class="mono">{{ task }}</span></label>
+          {% endfor %}
+          </div>
+          <span class="under">Отметьте виды работы или выберите модели ниже. Нужно хотя бы одно.</span>
+        </div>
+
+        {% if offered %}
+        <div class="invite-group">
+          <span class="invite-legend">Модели</span>
+          <table class="invite-models"><thead><tr>
+            <th scope="col"></th><th scope="col">Модель</th><th scope="col">Поставщик</th>
+            <th scope="col">Задачи</th><th scope="col">Где работает</th>
+          </tr></thead><tbody>
+          {% for m in offered %}
+            <tr>
+              <td><input type="checkbox" name="models" value="{{ m.provider }}|{{ m.model_id }}"
+                         aria-label="{{ m.model_id }}" {{ 'checked' if m.chosen }}></td>
+              <td>{{ m.display_name or m.model_id }}<br><span class="mono muted">{{ m.model_id }}</span></td>
+              <td class="mono">{{ m.provider }}</td>
+              <td class="mono">{{ m.tasks | join(', ') }}</td>
+              <td>{{ 'внутри периметра' if m.perimeter == 'inside' else 'снаружи' }}</td>
+            </tr>
+          {% endfor %}
+          </tbody></table>
+          <span class="under">Не уверены, какие нужны? Оставьте пустым и опишите задачу:
+            администратор подберёт сам.</span>
+        </div>
+        {% endif %}
+
+        {% if 'perimeter_only' in fields %}
+        <div class="invite-group">
+          <span class="invite-legend">Можно ли данным проекта выходить за периметр</span>
+          <label class="check"><input type="radio" name="perimeter_only" value="yes"
+            {{ 'checked' if application.perimeter_only is sameas true }}>
+            Нет, данные остаются внутри сети. Модели снаружи будут недоступны.</label>
+          <label class="check"><input type="radio" name="perimeter_only" value="no"
+            {{ 'checked' if application.perimeter_only is sameas false }}>
+            Да, можно обращаться к моделям снаружи.</label>
+        </div>
+        {% endif %}
+
+        <label>Ожидаемый объём
+          <input name="volume" maxlength="1000" value="{{ application.volume or '' }}"
+                 placeholder="около 200 запросов в день, тексты до страницы">
+        </label>
+        <label>Срок действия
+          <input name="expires_at" type="date" value="{{ application.expires_at or '' }}">
+          <span class="under">Для пробного доступа: последний день. Пусто означает без срока.</span>
+        </label>
+        <label>Как будет вызывать
+          <select name="interface">
+            <option value="" {{ 'selected' if not application.interface }}>пока не знаю</option>
+            <option value="mcp" {{ 'selected' if application.interface == 'mcp' }}>MCP</option>
+            <option value="rest" {{ 'selected' if application.interface == 'rest' }}>REST</option>
+          </select>
+        </label>
+        <label>Сайт приложения
+          <input name="app_url" type="url" maxlength="300" value="{{ application.app_url or '' }}">
+        </label>
+        <label>Имя приложения
+          <input name="app_name" maxlength="100" value="{{ application.app_name or '' }}">
+          <span class="under">Необязательно. Сайт и имя сообщаются поставщику, который спрашивает, кто вызывает.</span>
+        </label>
+        </fieldset>
+        {% if not locked %}
+        <div class="row">
+          <button type="submit" name="do" value="save">Сохранить черновик</button>
+          <button type="submit" name="do" value="submit" class="primary">Отправить администратору</button>
+        </div>
+        {% endif %}
+      </form>
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2>Переписка с администратором</h2>
+      {% if messages %}
+      <ol class="invite-thread">
+        {% for m in messages %}
+        <li class="{{ 'from-admin' if m.author == 'admin' else 'from-applicant' }}">
+          <span class="under">{{ 'Администратор' if m.author == 'admin' else 'Вы' }}
+            · {{ m.created_at[:16] | replace('T', ' ') }} UTC</span>
+          <p>{{ m.text }}</p>
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="hint">Сообщений пока нет.</p>
+      {% endif %}
+      {% if invite.status in ('open', 'submitted', 'approved') %}
+      <form method="post" action="/invite/{{ code }}/message">
+        <label>Вопрос или уточнение
+          <textarea name="text" rows="3" maxlength="4000" required></textarea>
+        </label>
+        <div class="row"><button type="submit">Написать</button></div>
+        <p class="hint">Ответ появится здесь. Сервис сам никому не пишет: загляните на эту страницу позже.</p>
+      </form>
+      {% endif %}
+    </section>
+  {% endif %}
+  </main>
+</body>
+</html>

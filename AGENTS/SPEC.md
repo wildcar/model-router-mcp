@@ -100,6 +100,7 @@ on it; adapters never touch storage/mcp directly.
 48. ⏳ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. [wave F]
 49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
 50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
+51. ✅ A new project comes in by invitation and by nothing else: the administrator issues a one-time link, its holder (a person on a page or an agent over JSON) fills in an application, asks questions in a thread and, once the administrator approves, collects the project's token at the same link, once. Both sides are plain HTTP calls, so a model can work either. See «Invitations». [ADR-0011, §7a]
 
 ## Tasks, media and billing groups (30)
 
@@ -434,8 +435,8 @@ both are caller-supplied and untrusted, a grouping key exactly like
 
 The contract the waves of `docs/adr/0011-projects-tokens-limits.md` build; the
 ADR holds the reasoning and the open questions. The client-side change is
-described in `docs/project-tokens-for-clients.md`. Wave A (42, 43) is
-implemented; the rest of the section is marked planned.
+described in `docs/project-tokens-for-clients.md`. Waves A and B (42 to 44) and
+invitations (51) are implemented; the rest of the section is marked planned.
 
 ### Who is calling (42)
 
@@ -491,10 +492,11 @@ reason).
 - **`GET /llms.txt`** (open, `text/plain`, Markdown inside): the MCP address
   and its transport (Streamable HTTP), the REST prefix, the header
   `Authorization: Bearer <project token>`, that there is no OAuth and no
-  client registration, that the token is issued by the operator in the console
-  («Проекты») and cannot be had through the API, a client configuration
+  client registration, that access is by invitation from the administrator
+  and what an invitation link is (see «Invitations»), a client configuration
   example, and the first calls to make with a token (`get_project`,
-  `GET /api/v1/project`). Addresses are absolute, built from the request's
+  `GET /api/v1/project`). It names no person and no address to write to: the
+  open text carries no contact. Addresses are absolute, built from the request's
   `Host` and `X-Forwarded-Proto`; a `Host` that is not a plain name with an
   optional port is not echoed and the addresses stay relative.
 - **Every 401** carries `WWW-Authenticate: Bearer realm="model-router"` and, in
@@ -506,7 +508,115 @@ reason).
   for OAuth metadata; until this it was redirected to the login page and got
   HTML.
 - **The login page** has one line for programs and agents with a link to
-  `/llms.txt`.
+  `/llms.txt`, and says that access is given by the administrator's
+  invitation.
+
+### Invitations (51)
+
+Nobody can ask this service for access; the administrator invites. The
+reasoning is in ADR-0011, §7a.
+
+**The link.** `/invite/<code>` for a person, `/api/v1/invite/<code>` for a
+program, the same code in both. A code is `mri_` + 32 random bytes (url-safe),
+shown once when issued and stored as its sha256. Both paths are open in the
+gate: the code is the credential and the handler checks it.
+
+**States.** `open` (the application is being filled in) → `submitted` →
+`approved` (the project exists, the token is not collected) → `claimed`; or
+`rejected`; or `revoked`. The administrator's list also shows `state`, which
+is `status` with the clock applied: a live link past `expires_at` is
+`expired`. `waiting` is true when somebody waits for the administrator: an
+application to decide, or a last message from the applicant.
+
+**The administrator's side** (`/api/v1`, console session; a project token gets
+`operator_only`). Every answer but the list is the card: `{invite, fields,
+application, missing, offered, resolution, messages}`.
+
+| Endpoint | Does |
+|---|---|
+| `GET /invites` | the list, newest first, plus `waiting` (a count) |
+| `POST /invites` | issue `{note?, days?, offered?, application?}`; the only answer, with `…/link`, that carries `code`, `path`, `url`, `api_url` |
+| `GET /invites/{id}` | the card |
+| `PATCH /invites/{id}` | `note` at any time; `days` (from now, 1–90) while the link is live; `offered` and `application` until a decision |
+| `POST /invites/{id}/link` | a new code; the old link stops working, the application and the thread stay; an expired invitation gets 7 more days |
+| `POST /invites/{id}/messages` | `{text}`: a message in the thread |
+| `POST /invites/{id}/approve` | `{application?, message?}`: create the project and its grant; `application` overrides any field; needs `project_id` and `name` after merging; never returns a token |
+| `POST /invites/{id}/reject` | `{message?}` |
+| `DELETE /invites/{id}` | revoke; a project created by an approval stays |
+
+`offered` is `[{provider | service_provider_id, model_id}]`, at most 200:
+the models the applicant is shown. `note` is for the administrator only and
+never reaches the applicant. Approval works from `open` as well as from
+`submitted`: an administrator, or an agent working for one, may fill the
+application in and approve it without a submission. The extended deadline
+after approval is at least 7 days, so there is time to come for the token.
+
+**The applicant's side** (open, the code in the path).
+
+| Endpoint | Does |
+|---|---|
+| `GET /api/v1/invite/{code}` | the view, below |
+| `PUT /api/v1/invite/{code}/application` | save any of the fields; `null` clears one; only while `open` |
+| `POST /api/v1/invite/{code}/messages` | `{text}`: a question to the administrator; while `open`, `submitted` or `approved` |
+| `POST /api/v1/invite/{code}/submit` | send for a decision; 400 with `hint.missing` while required fields are empty; repeating it is not an error |
+| `POST /api/v1/invite/{code}/token` | once `approved`: `{token, project_id, note, connect}`; the state becomes `claimed` and every later call answers `conflict` |
+
+The view: `{kind: "model-router-invitation", status, expires_at, next,
+actions, fields, application, missing, offered_models, messages}`, plus
+`project` (what was granted) and `connect` once approved. `next` says in words
+what to do now. `actions` lists only what is allowed in this state, each with
+its method and absolute address. `messages` are `{id, from: applicant |
+administrator, text, at}`. Nothing is pushed: an answer is read with another
+`GET`.
+
+The application:
+
+| Field | Type | Required | `source` |
+|---|---|---|---|
+| `name` | string, 200 | yes | person |
+| `project_id` | slug, 2–40 | no; the administrator sets it otherwise | either |
+| `contact_email` | string | yes | person |
+| `purpose` | string, 4000 | yes | person |
+| `tasks` | list of task names | unless `models` is filled | either |
+| `models` | `[{provider, model_id}]`, each from `offered_models` | no | either |
+| `perimeter_only` | boolean | yes; asked only when the installation has a provider marked `internal` | person |
+| `volume` | string, 1000 | no | person |
+| `expires_at` | date | no | person |
+| `interface` | `mcp` \| `rest` | no | either |
+| `app_url`, `app_name` | string | no | either |
+
+`source: person` is an instruction to an agent: the answer comes from the
+person it works for. A bad value answers 400 with `hint.field`.
+`offered_models` entries are `{provider, model_id, display_name, tasks,
+perimeter: inside | outside}`; a row retired since the invitation was written
+is no longer listed.
+
+**The page** `/invite/{code}` renders the same state as forms, with no script:
+`POST /invite/{code}` saves (and, with the «Отправить» button, submits),
+`POST /invite/{code}/message` writes to the thread, `POST /invite/{code}/token`
+shows the token, once, with a client configuration. A refusal re-renders the
+page with what was typed.
+
+**Guards.**
+
+- A wrong, unknown or revoked code answers 404 and is counted per client
+  address; after 10 in 10 minutes the address gets 429 `too_many_attempts`
+  without a lookup. A real code that ran out answers 410 `invite_expired`.
+- A request body is read up to 64 KB.
+- At most 50 messages from the applicant per invitation, 4000 characters each.
+- Every answer on these paths is `Cache-Control: no-store`,
+  `Referrer-Policy: no-referrer`; the page adds a Content-Security-Policy
+  (`default-src 'none'; style-src 'self'; form-action 'self'`) and
+  `X-Frame-Options: DENY`.
+- The code is masked in the application's log.
+- The administrator's channels get a notice (code `invite_event`, mutable in
+  `NOTIFY_MUTE_CODES`) when an application is submitted, a message arrives or
+  a token is collected: one per invitation and kind within the cooldown, with
+  the administrator's own note and a link to the console, and nothing the
+  applicant typed. «Обзор» lists «Приглашения ждут ответа: N».
+
+The console screen is «Приглашения» (`/invites`). The link is shown there
+once, when issued; the token never.
 
 ### The grant (43)
 
@@ -717,7 +827,8 @@ any other caller see the same shapes.
 
 - `WEB_AUTH_HTPASSWD` set: every path except `/health`, `/public/blobs/*`,
   `/login`, the two stylesheets, `/llms.txt` and `/.well-known/*` (see «What a
-  caller without credentials is told») needs a session, or on `/api/*` and
+  caller without credentials is told») and the invitation links `/invite/*`
+  and `/api/v1/invite/*` (see «Invitations») needs a session, or on `/api/*` and
   `/blobs/*` a project token (see «Who is calling»); `/mcp` takes a project
   token only. A page `GET` without a session answers 303 to
   `/login?next=<path>`; anything else answers 401 with
@@ -779,6 +890,8 @@ provider_status, retry_after_s, hint}}`.
 |---|---|---|
 | `bad_request` | 400 | caller sent a malformed value |
 | `not_found` | 404 | log entry or blob does not exist |
+| `invite_expired` | 410 | an invitation link past its date (a revoked or unknown one is `not_found`) |
+| `too_many_attempts` | 429 | ten wrong invitation codes from one address in ten minutes |
 | `unknown_model` | 404 | no registry row for the model id |
 | `model_retired` / `provider_disabled` / `model_unavailable` | 409 | the pair cannot serve the request |
 | `response_truncated` | 422 | output ceiling hit before any content |
@@ -1454,7 +1567,10 @@ router_mcp/
   registry/            models (RegistryModel), service (per-provider catalog sync)
   routing/router.py    ModelRouter.resolve + dispatch
   accounting/cost.py   compute_cost
-  storage/database.py  aiosqlite schema + CRUD + logging + usage
+  projects/            service (projects, tokens, the grant), invites (one-time
+                       links, the application, the thread, approval)
+  storage/database.py  aiosqlite schema + CRUD + logging + usage; projects and
+                       invites are mixins beside it
   blobs/store.py       on-disk blob store
   mcp_server/          tools (FastMCP), serialize
   notify/              service (Notifier: mute lists, cooldown, wording),
@@ -1464,6 +1580,9 @@ router_mcp/
                        labels (the glossary), health (summary + key probes),
                        mcp_summary (tool inventory), runs (the in-process run
                        registry), retention (lifetimes, preview, purge),
+                       discovery (what a caller without a token is told),
+                       invites (both sides of an invitation over HTTP),
+                       brake (wrong tries per address),
                        pages (Jinja2 frames), templates/,
                        static/{app.css, css/tokens.css,
                        js/core/{api,dom,format,state,keys,runs}.js,

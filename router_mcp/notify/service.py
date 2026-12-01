@@ -44,6 +44,9 @@ _INTERNAL = "internal_error"
 # Not a failed run: a pinned host the provider stopped listing (registry/pins).
 # It has a code so `NOTIFY_MUTE_CODES` can silence it like any other.
 PINS_LOST = "pinned_hosts_gone"
+# Not a failure at all: an invitation that waits for the administrator
+# (projects/invites). Under a code for the same reason.
+INVITE_EVENT = "invite_event"
 
 
 class Channel(Protocol):
@@ -333,6 +336,51 @@ class Notifier:
         return f"[{self._service}] {PINS_LOST} · {where}", lines
 
     # -- the console's button --------------------------------------------------
+
+    # -- an invitation that wants the administrator --------------------------------
+
+    def invite_event(self, invite_id: int, event: str, words: str) -> None:
+        """Called when an applicant submits, writes or collects a token. Never raises.
+
+        The cooldown applies per invitation and kind of event, so a holder of a
+        link who writes fifty messages sends one. `words` is composed by the
+        service and carries nothing the applicant typed.
+        """
+        try:
+            failure = Failure(
+                code=INVITE_EVENT, type_name="", message=words, log_id=0,
+                provider=f"invite-{invite_id}", model_id=event,
+                at=datetime.now(timezone.utc),
+            )
+            if not self._channels:
+                self._note(failure, "no_channels")
+                return
+            if INVITE_EVENT in self._muted_codes:
+                self._note(failure, "muted_code")
+                return
+            send, _repeats = self._throttle(failure)
+            if not send:
+                self._note(failure, "throttled")
+                return
+            task = asyncio.get_running_loop().create_task(self._deliver_invite(failure, invite_id))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        except Exception:  # pragma: no cover - an applicant must never pay for this
+            logger.warning("Notifier failed to schedule an invitation notice", exc_info=True)
+
+    def render_invite_event(self, invite_id: int, words: str) -> tuple[str, list[str]]:
+        lines = [f"📨 {self._service}: приглашение", words]
+        if self._base_url:
+            lines.append(f"Открыть: {self._base_url}/invites?invite={invite_id}")
+        return f"[{self._service}] приглашение №{invite_id}", lines
+
+    async def _deliver_invite(self, failure: Failure, invite_id: int) -> None:
+        subject, lines = self.render_invite_event(invite_id, failure.message)
+        failed = [r for r in await self._broadcast(subject, lines) if r["status"] != "ok"]
+        if failed:
+            self._note(failure, "failed", "; ".join(f"{r['channel']}: {r['detail']}" for r in failed))
+        else:
+            self._note(failure, "sent")
 
     async def send_test(self) -> list[dict[str, Any]]:
         """A message that proves the channels work, with the filters spelled out."""

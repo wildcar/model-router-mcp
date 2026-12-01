@@ -1,0 +1,41 @@
+"""A brake on guessing: after so many wrong tries from one address, nothing is
+looked up for that address for a while.
+
+The console login has had one of its own since it was written (`web/auth.py`);
+this is the same idea as a thing other open doors can share. The invitation
+links use it: a code is 256 random bits and cannot be guessed, so the brake is
+there to keep a flood of wrong ones off the database, not to save the secret.
+"""
+
+from __future__ import annotations
+
+import time
+
+# How many addresses are remembered before the stale ones are swept. A flood
+# from many addresses must not turn the brake itself into the memory problem.
+_SWEEP_ABOVE = 5000
+
+
+class Brake:
+    def __init__(self, max_failures: int = 10, window_s: int = 600) -> None:
+        self.max_failures = max_failures
+        self.window_s = window_s
+        self._failures: dict[str, list[float]] = {}
+
+    def blocked(self, key: str, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        recent = [t for t in self._failures.get(key, ()) if now - t < self.window_s]
+        if recent:
+            self._failures[key] = recent
+        else:
+            self._failures.pop(key, None)
+        return len(recent) >= self.max_failures
+
+    def record(self, key: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if len(self._failures) > _SWEEP_ABOVE:
+            self._failures = {
+                k: kept for k, v in self._failures.items()
+                if (kept := [t for t in v if now - t < self.window_s])
+            }
+        self._failures.setdefault(key, []).append(now)

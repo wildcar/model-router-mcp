@@ -61,6 +61,11 @@ async def page_projects(request: Request) -> HTMLResponse:
     return _page(request, "projects.html", "projects", "projects")
 
 
+@pages_router.get("/invites", response_class=HTMLResponse)
+async def page_invites(request: Request) -> HTMLResponse:
+    return _page(request, "invites.html", "invites", "invites")
+
+
 @pages_router.get("/logs", response_class=HTMLResponse)
 async def page_logs(request: Request) -> Response:
     # «Расход» was a tab of this screen and lived in the address as `?tab=spend`;

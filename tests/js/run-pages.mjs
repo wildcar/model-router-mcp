@@ -19,6 +19,41 @@ const web = join(here, '..', '..', 'router_mcp', 'web');
 const fixture = (name) =>
   JSON.parse(readFileSync(join(here, 'fixtures', `${name}.json`), 'utf8'));
 
+// One invitation as the administrator's API returns it: an application that
+// was sent, with a question from the applicant nobody answered yet.
+const inviteCard = {
+  invite: { id: 7, prefix: 'mri_Ab12Cd', status: 'submitted', state: 'submitted',
+    waiting: true, note: 'Иванов, отдел продаж', name: 'Сводки продаж',
+    contact_email: 'ivanov@example.org', project_id: 'sales-digest',
+    created_at: '2026-12-01T10:00:00+00:00', created_by: 'admin',
+    expires_at: '2026-12-08T10:00:00+00:00', submitted_at: '2026-12-01T11:00:00+00:00',
+    resolved_at: null, resolved_by: null, claimed_at: null, messages: 1,
+    last_author: 'applicant', last_message_at: '2026-12-01T11:05:00+00:00' },
+  fields: [
+    { name: 'name', label: 'Название проекта', type: 'string', required: true, source: 'person', about: '', max_chars: 200 },
+    { name: 'project_id', label: 'Идентификатор', type: 'string', required: false, source: 'either', about: '', max_chars: 40 },
+    { name: 'contact_email', label: 'Почта для связи', type: 'string', required: true, source: 'person', about: '', max_chars: 200 },
+    { name: 'purpose', label: 'Назначение', type: 'string', required: true, source: 'person', about: '', max_chars: 4000 },
+    { name: 'tasks', label: 'Задачи', type: 'list of strings', required: false, source: 'either', about: '', max_chars: 200 },
+    { name: 'models', label: 'Модели', type: 'list', required: false, source: 'either', about: '', max_chars: 200 },
+    { name: 'perimeter_only', label: 'Данные не выходят за периметр', type: 'boolean', required: true, source: 'person', about: '', max_chars: 200 },
+  ],
+  application: { name: 'Сводки продаж', project_id: 'sales-digest',
+    contact_email: 'ivanov@example.org', purpose: 'Короткие сводки по письмам клиентов',
+    tasks: ['text-to-text'], perimeter_only: true,
+    models: [{ provider: 'deepseek', model_id: 'deepseek-chat' }] },
+  missing: [],
+  offered: [
+    { provider: 'deepseek', model_id: 'deepseek-chat', display_name: 'DeepSeek Chat',
+      tasks: ['text-to-text'], perimeter: 'outside', is_active: true },
+  ],
+  resolution: null,
+  messages: [
+    { id: 1, author: 'applicant', author_name: null,
+      text: 'Есть ли модель для <b>картинок</b>?', created_at: '2026-12-01T11:05:00+00:00' },
+  ],
+};
+
 const projectCard = {
   project: { id: 'posinus', name: 'Posinus', status: 'active', all_models: false,
     problem: null, contact_email: 'owner@example.org', expires_at: null,
@@ -132,6 +167,19 @@ const ROUTES = {
   'POST /api/v1/projects/posinus/tokens': { id: 2, project_id: 'posinus',
     prefix: 'mrp_Zx81Qa', label: 'боевой сервер', created_at: '2026-11-26T13:00:00+00:00',
     last_used_at: null, revoked_at: null, token: 'mrp_Zx81Qa-the-only-time-it-is-shown' },
+  // «Приглашения»: the list, one card and the writes the card makes.
+  '/api/v1/invites': { total: 2, next_cursor: null, facets: {}, waiting: 1, items: [
+    inviteCard.invite,
+    { ...inviteCard.invite, id: 6, state: 'claimed', status: 'claimed', waiting: false,
+      note: 'Петрова', project_id: 'archive', last_author: 'admin' },
+  ] },
+  'POST /api/v1/invites': { ...inviteCard, code: 'mri_Qw12Er-the-only-time',
+    path: '/invite/mri_Qw12Er-the-only-time' },
+  '/api/v1/invites/7': inviteCard,
+  'PATCH /api/v1/invites/7': inviteCard,
+  'POST /api/v1/invites/7/messages': inviteCard,
+  'POST /api/v1/invites/7/approve': { ...inviteCard,
+    invite: { ...inviteCard.invite, status: 'approved', state: 'approved', waiting: false } },
   'POST /api/v1/registry/refresh': { providers: [
     { provider_id: 'openrouter', seen: 345, added: 2, updated: 14, deprecated: 1, skipped: null },
     { provider_id: 'deepseek', seen: 0, added: 0, updated: 0, deprecated: 0, skipped: 'not configured' },
@@ -505,6 +553,55 @@ await runPage('projects', 'projects', async (doc, calls, settleNow) => {
   await settleNow();
   check('проекты: поиск по реестру отвечает',
     doc.getElementById('grant-results').textContent.length > 0);
+});
+
+await runPage('invites', 'invites', async (doc, calls, settleNow) => {
+  check('приглашения: список заполнен', rowsOf(doc, 'invites') === 2);
+  check('приглашения: сказано, сколько ждут ответа', text(doc, 'count').includes('ждут ответа: 1'));
+  check('приглашения: карточка закрыта, пока строка не выбрана',
+    doc.getElementById('card').hidden === true);
+
+  const list = doc.querySelector('#invites tbody');
+  list.children[0].dispatch('click');
+  await settleNow();
+  const card = doc.getElementById('card');
+  check('приглашения: карточка открывается по строке', card.hidden === false);
+  check('приглашения: ссылка показана началом, целиком её нет',
+    card.textContent.includes('mri_Ab12Cd') && !card.textContent.includes('the-only-time'));
+  check('приглашения: слова заявителя выведены текстом',
+    card.textContent.includes('<b>картинок</b>'));
+  check('приглашения: модель из заявки показана',
+    doc.getElementById('asked').textContent.includes('deepseek-chat'));
+
+  doc.getElementById('reply').value = 'Да, добавлю в список';
+  card.querySelectorAll('button').find((b) => b.textContent === 'Ответить').dispatch('click');
+  await settleNow();
+  const reply = calls.find((c) => c.method === 'POST' && c.url.endsWith('/invites/7/messages'));
+  check('приглашения: ответ уходит текстом', reply && JSON.parse(reply.body).text === 'Да, добавлю в список');
+
+  doc.getElementById('approve').dispatch('click');
+  await settleNow();
+  const approve = calls.find((c) => c.method === 'POST' && c.url.endsWith('/invites/7/approve'));
+  const sent = approve ? JSON.parse(approve.body).application : {};
+  check('приглашения: одобрение несёт заявку целиком, с моделями парами',
+    sent.project_id === 'sales-digest' && sent.perimeter_only === true
+    && (sent.models || []).some((m) => m.provider === 'deepseek' && m.model_id === 'deepseek-chat'),
+    JSON.stringify(sent));
+  check('приглашения: токена на экране администратора нет',
+    !doc.getElementById('card').textContent.includes('mrp_'));
+
+  // Issuing is the one moment the link exists in clear.
+  doc.getElementById('new-note').value = 'Сидоров';
+  doc.getElementById('create').dispatch('click');
+  await settleNow();
+  check('приглашения: новая ссылка показана целиком и один раз',
+    text(doc, 'issued-link').endsWith('/invite/mri_Qw12Er-the-only-time'));
+  check('приглашения: сказано, что ссылку больше не покажут',
+    doc.getElementById('card').textContent.includes('показана один раз'));
+  list.children[0].dispatch('click');
+  await settleNow();
+  check('приглашения: после повторного открытия карточки ссылки нет',
+    !doc.getElementById('card').textContent.includes('the-only-time'));
 });
 
 await runPage('run', 'run', async (doc, calls, settleNow) => {

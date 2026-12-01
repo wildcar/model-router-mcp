@@ -33,7 +33,7 @@ TOKEN_PREFIX = "mrp_"
 # nowhere near enough to use.
 _SHOWN_CHARS = len(TOKEN_PREFIX) + 6
 # A slug: it goes into URLs, log rows and e-mail subjects.
-_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
+PROJECT_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # `last_used_at` answers «этим токеном ещё пользуются?»; a write per request
 # would put every call behind the database's write lock to keep a minute hand.
@@ -137,7 +137,7 @@ class ProjectService:
 
     async def create(self, project_id: str, name: str, **fields: Any) -> ProjectRecord:
         project_id = project_id.strip().lower()
-        if not _ID_RE.fullmatch(project_id):
+        if not PROJECT_ID_RE.fullmatch(project_id):
             raise BadRequest(
                 "Идентификатор проекта: от 2 до 40 знаков, латинские буквы в нижнем "
                 "регистре, цифры и дефис, первым идёт буква или цифра"

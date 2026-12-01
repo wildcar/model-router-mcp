@@ -4,6 +4,13 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-02 · новый проект приходит по приглашению
+- What: администратор выпускает одноразовую ссылку (`mri_…`, хранится отпечатком); держатель заполняет заявку на странице `/invite/<код>` или запросами `/api/v1/invite/<код>`, задаёт вопросы в переписке и после одобрения один раз забирает токен проекта. Сторона администратора: `/api/v1/invites` и экран «Приглашения». `/llms.txt` и страница входа говорят, что доступ выдаётся по приглашению, без контактов. 55 новых тестов, всего 750.
+- Why: как появляется сам проект, в ADR-0011 не было, токен шёл через оператора и мессенджер. Открытую форму владелец отклонил: личный сервер виден из интернета. Он же попросил, чтобы приглашение мог готовить и заполнять агент, спрашивая человека.
+- Files: router_mcp/projects/invites.py, router_mcp/storage/invites.py, router_mcp/web/invites.py, router_mcp/web/brake.py, router_mcp/web/templates/invite.html, router_mcp/web/templates/invites.html, router_mcp/web/static/js/pages/invites.js, router_mcp/web/discovery.py, router_mcp/notify/service.py, router_mcp/app.py, tests/test_invites.py, docs/adr/0011-projects-tokens-limits.md, AGENTS/SPEC.md
+- Next: выложить на вторую установку и завести первый проект приглашением по слову владельца; защита от потока запросов без токена (nginx `limit_req`, счётчик неудачных токенов).
+- Fixes-on-the-fly: таблицы приглашений свои, не `project_requests` волны E: у приглашения ещё нет проекта. После одобрения строка несёт `project_id`.
+
 ## 2026-12-01 · закреплённые хосты сверяются со списком OpenRouter
 - What: `list_model_hosts` у адаптера OpenRouter, сравнение в `registry/pins.py`, проверка после каждой синхронизации и при сохранении `provider_routing`; строка в «Списке работы», предупреждение в карточке модели, сообщение `pinned_hosts_gone`; 18 новых тестов, всего 679.
 - Why: с 2026-11-30 у GLM 5.3 Flash из четырёх закреплённых хостов остался один Novita, прод отказал posinus в 245 из 834 запросов с 429, и узнали об этом только по оповещениям об ошибках.
