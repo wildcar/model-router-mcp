@@ -36,6 +36,10 @@ no transition period. Get your token from the operator.
 
 ## Check your token first
 
+A caller that has no token yet reads `https://<router>/llms.txt`: it is open
+and says where `/mcp` is, which header to send and who issues the token. Every
+401 points there (`hint.see`).
+
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" https://<router>/api/v1/project
 ```

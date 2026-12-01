@@ -62,6 +62,11 @@ class NotFound(RouterError):
     http_status = 404
 
 
+# Where a caller without a working token reads how to get in. A path on this
+# server (`web/discovery.py`), open without a token.
+TOKEN_HINT = {"kind": "project_token", "see": "/llms.txt"}
+
+
 class Unauthenticated(RouterError):
     """No project token, an unknown one or a revoked one (ADR-0011).
 
@@ -71,6 +76,12 @@ class Unauthenticated(RouterError):
 
     code = "unauthenticated"
     http_status = 401
+
+    def __init__(self, message: str, **fields: Any) -> None:
+        # Every 401 says where signing in is described, whichever of the four
+        # places raised it.
+        fields.setdefault("hint", dict(TOKEN_HINT))
+        super().__init__(message, **fields)
 
 
 class ProjectSuspended(RouterError):

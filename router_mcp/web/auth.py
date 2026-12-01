@@ -39,9 +39,11 @@ LOGIN_PATH = "/login"
 # Paths the gate never asks about. /health is a public liveness probe,
 # /public/blobs is HMAC-signed per link, and the login page needs its two
 # stylesheets before anyone is signed in. /mcp is not here: it is never open,
-# it takes a project token (see GateMiddleware in app.py).
-OPEN_PATHS = ("/health", LOGIN_PATH, "/static/app.css")
-OPEN_PREFIXES = ("/public/blobs/", "/static/css/")
+# it takes a project token (see GateMiddleware in app.py). /llms.txt and
+# /.well-known/ tell a caller without credentials how to get in and nothing
+# else (web/discovery.py).
+OPEN_PATHS = ("/health", LOGIN_PATH, "/static/app.css", "/llms.txt")
+OPEN_PREFIXES = ("/public/blobs/", "/static/css/", "/.well-known/")
 
 
 def is_open_path(path: str) -> bool:

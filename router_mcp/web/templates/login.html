@@ -25,6 +25,10 @@
       </label>
       {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
       <button type="submit" class="primary">Войти</button>
+      {# For a program or an agent that lands here: this is an MCP server, and
+         the way in is described on a page that needs no sign-in. #}
+      <p class="hint login-note">Программам и агентам: MCP-сервер на <code>/mcp</code>,
+        вход по токену проекта. <a href="/llms.txt">Как подключиться</a></p>
     </form>
   </main>
 </body>

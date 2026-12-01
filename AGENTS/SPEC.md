@@ -99,6 +99,7 @@ on it; adapters never touch storage/mcp directly.
 47. ⏳ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. [wave E]
 48. ⏳ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. [wave F]
 49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
+50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
 
 ## Tasks, media and billing groups (30)
 
@@ -479,6 +480,34 @@ implemented; the rest of the section is marked planned.
   (below); the console's own rows (`channel = 'ui'`) are attached to `console`
   by the migration.
 
+### What a caller without credentials is told (50)
+
+A program or an agent that finds the address has to learn, without a token,
+that this is an MCP server and how to sign in. What it is told is how to
+connect and nothing about the installation: no version, no providers, no
+models, no tool list (`/health` stays a bare liveness probe for the same
+reason).
+
+- **`GET /llms.txt`** (open, `text/plain`, Markdown inside): the MCP address
+  and its transport (Streamable HTTP), the REST prefix, the header
+  `Authorization: Bearer <project token>`, that there is no OAuth and no
+  client registration, that the token is issued by the operator in the console
+  («Проекты») and cannot be had through the API, a client configuration
+  example, and the first calls to make with a token (`get_project`,
+  `GET /api/v1/project`). Addresses are absolute, built from the request's
+  `Host` and `X-Forwarded-Proto`; a `Host` that is not a plain name with an
+  optional port is not echoed and the addresses stay relative.
+- **Every 401** carries `WWW-Authenticate: Bearer realm="model-router"` and, in
+  the envelope, `hint: {kind: "project_token", see: "/llms.txt"}`: on `/mcp`,
+  on `/api/*`, for a missing token and for an unknown or revoked one alike. A
+  `Bearer` challenge opens no password dialog in a browser.
+- **`/.well-known/*`** (open) answers 404 with the error envelope, `code:
+  "not_found"` and the same `hint`. An MCP client that meets a 401 looks there
+  for OAuth metadata; until this it was redirected to the login page and got
+  HTML.
+- **The login page** has one line for programs and agents with a link to
+  `/llms.txt`.
+
 ### The grant (43)
 
 - `project_models` lists (service provider, model id) pairs; there is no grant
@@ -661,7 +690,7 @@ arrive with their waves.
 
 | Code | Status | Raised when |
 |---|---|---|
-| `unauthenticated` | 401 | no token, an unknown or revoked one |
+| `unauthenticated` | 401 | no token, an unknown or revoked one; `hint` is `{kind: "project_token", see: "/llms.txt"}` and the answer has `WWW-Authenticate: Bearer` |
 | `project_suspended` | 403 | the project is suspended, closed or past `expires_at` |
 | `operator_only` | 403 | a project token on an administrative endpoint |
 | `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project"}` (wave E adds `request_change`) |
@@ -687,7 +716,8 @@ any other caller see the same shapes.
 ### Console login
 
 - `WEB_AUTH_HTPASSWD` set: every path except `/health`, `/public/blobs/*`,
-  `/login` and the two stylesheets needs a session, or on `/api/*` and
+  `/login`, the two stylesheets, `/llms.txt` and `/.well-known/*` (see «What a
+  caller without credentials is told») needs a session, or on `/api/*` and
   `/blobs/*` a project token (see «Who is calling»); `/mcp` takes a project
   token only. A page `GET` without a session answers 303 to
   `/login?next=<path>`; anything else answers 401 with

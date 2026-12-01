@@ -38,7 +38,8 @@ from router_mcp.web.auth import (
     login_redirect,
 )
 from router_mcp.web.pages import pages_router
-from router_mcp.web.views import error_envelope
+from router_mcp.web.discovery import discovery_router
+from router_mcp.web.views import error_response
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +110,8 @@ class GateMiddleware:
       development) the caller is the operator, booked to the built-in project
       `console`.
     - a console page takes the session; without one it redirects to /login.
-    - `/health`, `/login`, the login page's stylesheets and the signed blob
-      links stay open.
+    - `/health`, `/login`, the login page's stylesheets, the signed blob
+      links, `/llms.txt` and `/.well-known/*` stay open.
 
     The resolved caller is published in a ContextVar for the handler; what a
     project token may then *do* is the handler's side (`web/access.py`) and
@@ -185,7 +186,7 @@ class GateMiddleware:
     @staticmethod
     async def _refuse(scope, receive, send, exc: RouterError) -> None:
         await _drain_request_body(receive)
-        response = JSONResponse(error_envelope(exc), status_code=exc.http_status)
+        response = error_response(exc)
         await response(scope, receive, send)
 
 
@@ -327,7 +328,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
             "API error %s %s -> %s (%s)",
             request.method, request.url.path, exc.code, exc,
         )
-        return JSONResponse(error_envelope(exc), status_code=exc.http_status)
+        return error_response(exc)
 
     @app.get("/health")
     async def health() -> dict:
@@ -349,6 +350,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router, prefix="/api", include_in_schema=False)
     app.include_router(blob_router)
     app.include_router(auth_router)
+    app.include_router(discovery_router)
     app.include_router(pages_router)
     app.mount("/static", RevalidatedStaticFiles(directory=str(STATIC_DIR)), name="static")
 

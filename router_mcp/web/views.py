@@ -17,6 +17,8 @@ import json
 import mimetypes
 from typing import Any
 
+from fastapi.responses import JSONResponse
+
 from router_mcp.domain.caller import current_caller
 from router_mcp.domain.errors import RouterError
 from router_mcp.domain.messages import RouterRequest
@@ -633,6 +635,18 @@ def error_envelope(exc: RouterError) -> dict[str, Any]:
             "hint": hint,
         }
     }
+
+
+# RFC 9110 wants a challenge on every 401, and a client reads the header before
+# the body. `Bearer` opens no password dialog in a browser (Basic would).
+BEARER_CHALLENGE = 'Bearer realm="model-router"'
+
+
+def error_response(exc: RouterError) -> JSONResponse:
+    """The HTTP answer of an error: the envelope, its status, and the challenge
+    when the status is 401."""
+    headers = {"WWW-Authenticate": BEARER_CHALLENGE} if exc.http_status == 401 else None
+    return JSONResponse(error_envelope(exc), status_code=exc.http_status, headers=headers)
 
 
 def page(
