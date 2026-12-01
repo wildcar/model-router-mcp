@@ -79,8 +79,8 @@ async def _invite(request: Request, code: str) -> InviteRecord:
     ip = _client_ip(request)
     if brake.blocked(ip):
         raise TooManyAttempts(
-            "Too many wrong invitation codes from this address; wait ten minutes",
-            retry_after_s=float(brake.window_s),
+            "Too many wrong invitation codes from this address; wait up to ten minutes",
+            retry_after_s=float(brake.retry_after(ip) or 1),
         )
     try:
         return await get_core().invites.by_code(code)

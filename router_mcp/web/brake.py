@@ -9,6 +9,7 @@ there to keep a flood of wrong ones off the database, not to save the secret.
 
 from __future__ import annotations
 
+import math
 import time
 
 # How many addresses are remembered before the stale ones are swept. A flood
@@ -30,6 +31,20 @@ class Brake:
         else:
             self._failures.pop(key, None)
         return len(recent) >= self.max_failures
+
+    def retry_after(self, key: str, now: float | None = None) -> int:
+        """Whole seconds until `key` is looked up again; 0 when it is not blocked.
+
+        The block ends when fewer than `max_failures` tries are left inside the
+        window, so it is the try that many places from the end that has to age
+        out, not the latest one.
+        """
+        now = time.time() if now is None else now
+        recent = [t for t in self._failures.get(key, ()) if now - t < self.window_s]
+        if len(recent) < self.max_failures:
+            return 0
+        closes_at = recent[len(recent) - self.max_failures] + self.window_s
+        return max(1, math.ceil(closes_at - now))
 
     def record(self, key: str, now: float | None = None) -> None:
         now = time.time() if now is None else now

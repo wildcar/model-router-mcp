@@ -181,8 +181,9 @@ class GateMiddleware:
                     scope, receive, send,
                     TooManyAttempts(
                         "Too many unknown tokens from this address; nothing is looked "
-                        "up for it for ten minutes. Check the token before retrying.",
-                        retry_after_s=float(self.brake.window_s),
+                        "up for it until the ten-minute window closes. Check the token "
+                        "before retrying.",
+                        retry_after_s=float(self.brake.retry_after(address) or 1),
                         hint=dict(TOKEN_HINT),
                     ),
                 )

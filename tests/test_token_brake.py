@@ -78,9 +78,23 @@ def test_unknown_tokens_from_one_address_stop_being_looked_up(gate):
     assert r.status_code == 429
     assert r.json()["error"]["code"] == "too_many_attempts"
     assert r.json()["error"]["hint"] == {"kind": "project_token", "see": "/llms.txt"}
+    # The tries were a moment ago, so the rest of the window is all of it.
     assert r.headers["retry-after"] == str(brake.window_s)
+    assert r.json()["error"]["retry_after_s"] == brake.window_s
     # Refused without asking who the token belongs to.
     assert tokens.lookups == 3
+
+
+def test_the_answer_says_how_much_of_the_window_is_left(gate):
+    client, _, brake = gate
+    for n in range(3):
+        _call(client, f"mrp_wrong{n}")
+    # As if the tries were 200 seconds ago.
+    brake._failures = {k: [t - 200 for t in v] for k, v in brake._failures.items()}
+    r = _call(client, "mrp_wrong_again")
+    assert r.status_code == 429
+    assert 398 <= int(r.headers["retry-after"]) <= 400
+    assert 398 <= r.json()["error"]["retry_after_s"] <= 400
 
 
 def test_a_live_token_still_gets_through_from_that_address(gate):
@@ -124,6 +138,24 @@ def test_the_window_closes():
     assert not brake.blocked("a", now=1601.5)
     # A counter that ran out leaves nothing behind.
     assert "a" not in brake._failures
+
+
+def test_retry_after_is_the_rest_of_the_window():
+    """Not the whole window: the block ends when the oldest try that still
+    counts towards the limit ages out."""
+    brake = Brake(max_failures=2, window_s=600)
+    assert brake.retry_after("a", now=1000.0) == 0
+    brake.record("a", now=1000.0)
+    assert brake.retry_after("a", now=1050.0) == 0
+    brake.record("a", now=1100.0)
+    assert brake.retry_after("a", now=1200.0) == 400
+    # Tries that slipped in at the same moment move the end: two of the three
+    # must age out before fewer than two are left.
+    brake.record("a", now=1150.0)
+    assert brake.retry_after("a", now=1200.0) == 500
+    assert brake.retry_after("a", now=1699.5) == 1
+    assert brake.retry_after("a", now=1700.0) == 0
+    assert not brake.blocked("a", now=1700.0)
 
 
 def test_the_brake_does_not_grow_without_bound():
