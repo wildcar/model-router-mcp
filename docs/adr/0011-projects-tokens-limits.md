@@ -627,9 +627,17 @@ aside from it:
   flag drift (section 4); factors beyond the two measured models (open
   question 1); reserving an estimate so that concurrent requests cannot
   overshoot together (accepted in «Consequences»).
-- **Not checked live:** a BotHub run booked through a factor on the second
-  installation, against the cabinet's statement; a threshold letter through a
-  real mail server. The Central Bank's feed was read live from the build host.
+- **Checked live on the second installation (2026-12-02, the day it was
+  deployed there):** the Central Bank's feed is read by the service itself;
+  BotHub runs on gpt-4.1-mini and deepseek-chat are booked in roubles as
+  `usage.cost` times the row's factor, `cost_source = 'provider'`; a trial
+  project with a limit of 0.02 RUB got the letters at 80 and 100 per cent
+  (the mail server accepted both and both operator notices), then
+  `limit_exceeded` with HTTP 402 on a factored BotHub row and on one with no
+  factor, while its local row went on answering, pinned or not; the project's
+  token saw no factor and no currency of a connection.
+- **Not checked live:** the same log rows against the cabinet's statement (the
+  export is the owner's to make); whether the letters reached the mailbox.
 
 ## Consequences
 
