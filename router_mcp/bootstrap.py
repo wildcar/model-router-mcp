@@ -39,6 +39,7 @@ from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
 from router_mcp.routing.router import ModelRouter
+from router_mcp.selfupdate.service import UpdateService
 from router_mcp.storage.database import Database
 from router_mcp.web import public_blobs
 from router_mcp.web.runs import RunRegistry
@@ -93,6 +94,9 @@ class AppCore:
     # (ADR-0011, wave D). Both always present.
     fx: FxRates | None = None
     limits: LimitWatch | None = None
+    # The update from the console (SPEC 53): requests to the runner and its
+    # state. Always present; `mode` says whether the buttons do anything.
+    updates: UpdateService | None = None
     # When this process built its core. The console shows uptime, and a service
     # that restarted an hour ago explains a lot of otherwise odd numbers.
     started_at: float = field(default_factory=time.time)
@@ -560,6 +564,7 @@ async def build_core(settings: Settings) -> AppCore:
         notifier=notifier,
         fx=fx,
         limits=limits,
+        updates=UpdateService(settings),
     )
     core.runs = RunRegistry(
         core,

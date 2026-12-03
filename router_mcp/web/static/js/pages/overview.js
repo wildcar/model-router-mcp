@@ -119,6 +119,218 @@ async function sendTestNotification() {
   await renderNotifications();
 }
 
+// --- «Версия и обновление» -------------------------------------------------
+// The server answers in codes (SPEC, «Update from the console (53)»); the
+// sentences are here.
+
+const UPDATE_OFF = {
+  disabled: 'Обновление из консоли выключено в .env (SELF_UPDATE=off).',
+  git_missing: 'Обновление из консоли недоступно: на хосте нет git.',
+  not_a_checkout: 'Обновление из консоли недоступно: программа установлена не из клона репозитория.',
+  needs_unit: 'Обновление из консоли недоступно: служба работает под systemd. '
+    + 'Нужны единицы обновления (их ставит deploy/install.sh) и SELF_UPDATE=request в .env.',
+  read_only: 'Обновление из консоли недоступно: служба не может писать в каталог программы.',
+  no_supervisor: 'Обновление из консоли недоступно: служба запущена не системным супервизором, '
+    + 'и перезапустить её после обновления будет некому. Если супервизор есть, задайте SELF_UPDATE=direct.',
+  data_read_only: 'Обновление из консоли недоступно: служба не может писать в каталог данных.',
+};
+
+const UPDATE_STEPS = {
+  fetch: 'Коммиты получены из репозитория',
+  merge: 'Код переведён на новый коммит',
+  deps: 'Зависимости переустановлены',
+  weights: 'Веса локальных моделей проверены',
+  import_check: 'Новый код проверен запуском',
+  restart: 'Прежний процесс остановлен',
+  health: 'Ожидание ответа службы',
+  put_back: 'Возвращён прежний код',
+  done: 'Служба отвечает на новом коде',
+  settled: 'Служба запустилась на новом коде; исполнитель до конца не дошёл',
+};
+
+const UPDATE_ERRORS = {
+  git_missing: 'на хосте нет git',
+  not_a_checkout: 'каталог программы не клон репозитория',
+  fetch_failed: 'репозиторий не ответил',
+  git_failed: 'git вернул ошибку',
+  git_timeout: 'git не ответил вовремя',
+  target_moved: 'в ветке появились новые коммиты, проверьте обновления ещё раз',
+  dirty: 'в каталоге программы есть правки, которых нет в коммитах',
+  diverged: 'в каталоге программы есть коммиты, которых нет в репозитории',
+  other_branch: 'каталог программы стоит на другой ветке',
+  nothing_to_do: 'обновлять нечего',
+  no_installer: 'изменились зависимости, а в окружении нет ни pip, ни uv',
+  deps_failed: 'зависимости не установились',
+  import_failed: 'новый код не запускается',
+  no_health: 'после перезапуска служба не ответила',
+  interrupted: 'исполнитель обновления остановился, не закончив; служба работает на прежнем коде',
+  interrupted_on_new_code: 'исполнитель обновления остановился, когда новый код уже лежал на диске; '
+    + 'служба работает на прежнем, перезапуск запустит новый без проверки',
+  runner_error: 'исполнитель обновления сам завершился с ошибкой, прежний код возвращён',
+  bad_data_dir: 'каталог обновления в данных службы подменён или недоступен',
+  bad_request: 'заявка на обновление составлена неверно',
+  bad_settings: 'настройки обновления в .env заданы неверно',
+};
+
+const UPDATE_OUTCOMES = {
+  ok: 'успешно',
+  failed: 'не удалось',
+  rolled_back: 'служба не ответила на новом коде, возвращён прежний',
+  running: 'идёт',
+  restarting: 'служба перезапускается',
+};
+
+const errorText = (error) => (error ? UPDATE_ERRORS[error.code] || error.code : '');
+const commitLine = (c) => (c ? `${c.short} · ${c.subject}` : 'неизвестно');
+
+const stuckText = (state) => (state.mode === 'request'
+  ? 'Заявку никто не забрал: единица обновления на хосте не установлена или не запущена.'
+  : 'Заявку никто не забрал: исполнитель обновления не запустился.');
+
+function updateHeadline(state) {
+  if (state.mode === 'off') return UPDATE_OFF[state.reason] || 'Обновление из консоли недоступно.';
+  if (state.busy) {
+    const steps = state.update?.steps || [];
+    const last = steps[steps.length - 1];
+    return `Идёт обновление. ${last ? `${UPDATE_STEPS[last.code] || last.code}.` : 'Заявка принята.'}`;
+  }
+  if (state.pending?.stuck) return stuckText(state);
+  if (state.restart_needed) {
+    return 'Код на диске не тот, на котором работает служба. Сначала нужен перезапуск службы.';
+  }
+  const check = state.check;
+  if (!check) return 'Проверки обновлений ещё не было.';
+  if (check.status !== 'ok') return `Проверка не удалась: ${errorText(check.error)}.`;
+  const when = localTime(check.at);
+  if (!check.behind) return `Обновлений нет. Проверено ${when}.`;
+  const blocked = state.blockers.map((code) => UPDATE_ERRORS[code] || code).join('; ');
+  return `Новых коммитов: ${check.behind}. Проверено ${when}.`
+    + (blocked ? ` Обновить отсюда нельзя: ${blocked}.` : '');
+}
+
+function renderUpdate(state) {
+  $('update-state').textContent = updateHeadline(state);
+  const facts = [
+    ['Работает', state.running
+      ? `${commitLine(state.running)} (коммит от ${localTime(state.running.at)})`
+      : 'коммит неизвестен'],
+    ['Запущена', localTime(state.started_at)],
+  ];
+  if (state.mode !== 'off') facts.push(['Откуда', `origin, ветка ${state.branch}`]);
+  if (state.restart_needed) {
+    facts.push(['На диске', `${commitLine(state.disk)}: служба его ещё не запустила, нужен перезапуск`]);
+  }
+  const update = state.update;
+  if (update) {
+    const from = (update.from || '').slice(0, 7) || '?';
+    const outcome = UPDATE_OUTCOMES[update.status] || update.status;
+    facts.push(['Последнее обновление',
+      `${from} → ${(update.to || '').slice(0, 7)}, ${localTime(update.finished_at || update.started_at)}: `
+      + `${outcome}${update.requested_by ? ` (запустил ${update.requested_by})` : ''}`]);
+    if (update.backup) facts.push(['Копия базы перед ним', update.backup]);
+  }
+  fill($('update-facts'), kv(facts));
+
+  const check = state.check;
+  const commits = (check && check.status === 'ok' && check.commits) || [];
+  $('update-commits').hidden = commits.length === 0;
+  fill($('update-commits'), commits.map((c) => el('li', commitLine(c))));
+
+  const notes = [];
+  if (commits.length && check.behind > commits.length) {
+    notes.push(`Показаны последние ${commits.length} из ${check.behind}.`);
+  }
+  if (check?.deps_changed) notes.push('Меняются зависимости: обновление переустановит пакет.');
+  if (check?.weights_changed) notes.push('Меняется список весов локальных моделей: они будут докачаны.');
+  $('update-notes').hidden = notes.length === 0;
+  $('update-notes').textContent = notes.join(' ');
+
+  // The steps are shown while an update goes and after one that did not end
+  // well; a clean one is a line in the table above.
+  const showSteps = Boolean(update) && update.status !== 'ok';
+  $('update-steps').hidden = !showSteps;
+  fill($('update-steps'), showSteps ? (update.steps || []).map((step) => el('li',
+    `${UPDATE_STEPS[step.code] || step.code}${step.detail ? ` (${step.detail})` : ''}`)) : []);
+  const failure = update && update.status !== 'ok' ? update.error : check?.status === 'failed' ? check.error : null;
+  $('update-error').hidden = !failure;
+  $('update-error').textContent = failure
+    ? `${errorText(failure)}${failure.detail ? `\n${failure.detail}` : ''}` : '';
+
+  $('update-check').disabled = state.mode === 'off' || state.busy;
+  $('update-apply').hidden = !state.can_update;
+  $('update-hint').textContent = state.can_update
+    ? 'Служба перезапустится; если новый код не ответит, вернётся прежний.' : '';
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Through the restart the service does not answer at all, so a failed read is
+// expected here and is not an error to show.
+// `requestId` is the request this page sent (or found under way): the outcome
+// shown must be that request's, not an earlier update's that happens to be in
+// the state.
+async function watchUpdate(requestId) {
+  const deadline = Date.now() + 8 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await pause(2000);
+    let state = null;
+    try { state = await api('/update'); } catch (_) { /* restarting */ }
+    if (!state) {
+      $('update-state').textContent = 'Служба перезапускается…';
+      continue;
+    }
+    renderUpdate(state);
+    if (state.update?.request_id !== requestId) {
+      if (state.pending?.stuck || !state.pending) {
+        toast(state.pending ? stuckText(state) : 'Заявка на обновление пропала, проверьте ещё раз', true);
+        return;
+      }
+      continue;
+    }
+    if (state.busy) continue;
+    if (state.update?.status === 'ok') {
+      toast('Служба обновлена. Страница перезагрузится.');
+      // New page modules come with the new process; the ones in this tab are old.
+      await pause(1500);
+      if (typeof location.reload === 'function') location.reload();
+    } else if (state.update) {
+      toast(`Обновление не прошло: ${errorText(state.update.error)}`, true);
+    }
+    return;
+  }
+  toast('Обновление не закончилось за восемь минут, посмотрите журнал службы', true);
+}
+
+async function checkUpdates() {
+  $('update-check').disabled = true;
+  $('update-state').textContent = 'Спрашиваю репозиторий…';
+  try {
+    renderUpdate(await api('/update/check', { method: 'POST' }));
+  } finally {
+    $('update-check').disabled = false;
+  }
+}
+
+async function applyUpdate() {
+  const state = await api('/update');
+  if (!state.can_update) { renderUpdate(state); return; }
+  const { head, remote, behind } = state.check;
+  if (!confirm(
+    `Обновить службу с ${head.short} до ${remote.short} (коммитов: ${behind}) и перезапустить её?`
+    + (state.active_runs ? ` Сейчас идёт прогонов: ${state.active_runs}, они прервутся.` : '')
+    + ' Консоль несколько секунд не будет отвечать.')) return;
+  const started = await api('/update', { method: 'POST', body: { to: remote.commit } });
+  renderUpdate(started);
+  await watchUpdate(started.pending?.id ?? started.update?.request_id);
+}
+
+async function bootUpdate() {
+  const state = await api('/update');
+  renderUpdate(state);
+  // Opened while an update goes: follow that one.
+  if (state.busy) await watchUpdate(state.pending?.id ?? state.update?.request_id);
+}
+
 async function purge() {
   const state = await api('/retention');
   const total = state.logs_to_delete + state.blobs_to_delete + state.orphan_blobs;
@@ -187,6 +399,9 @@ async function boot() {
 
   await renderRetention();
   await renderNotifications();
+  // Not awaited: while an update goes this keeps polling, and the rest of the
+  // page should not wait for it.
+  bootUpdate().catch((error) => toast(`Версия: ${error.message}`, true));
 
   // Nothing configured and nothing logged means this is a fresh install.
   if (!summary.models_active || (!summary.providers_usable && !day.requests)) {
@@ -205,5 +420,9 @@ $('purge').addEventListener('click',
   () => purge().catch((error) => toast(error.message, true)));
 $('notify-test').addEventListener('click',
   () => sendTestNotification().catch((error) => toast(error.message, true)));
+$('update-check').addEventListener('click',
+  () => checkUpdates().catch((error) => toast(error.message, true)));
+$('update-apply').addEventListener('click',
+  () => applyUpdate().catch((error) => toast(error.message, true)));
 
 boot().catch((error) => toast(`Не удалось собрать обзор: ${error.message}`, true));

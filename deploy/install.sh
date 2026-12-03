@@ -62,8 +62,20 @@ sed -e "s|__APP_DIR__|${APP_DIR}|g" \
     -e "s|__PORT__|${PORT}|g" \
     "${SCRIPT_DIR}/${SERVICE_NAME}" > "${TMP_UNIT}"
 sudo cp "${TMP_UNIT}" "/etc/systemd/system/${SERVICE_NAME}"
+
+# 4b. The update units: a path unit that watches the request file the console
+# writes, and the runner it starts (as the service user). They do nothing
+# until .env says SELF_UPDATE=request.
+for unit in model-router-mcp-update.path model-router-mcp-update.service; do
+  sed -e "s|__APP_DIR__|${APP_DIR}|g" -e "s|__SVC_USER__|${SVC_USER}|g" \
+      "${SCRIPT_DIR}/${unit}" > "${TMP_UNIT}"
+  sudo cp "${TMP_UNIT}" "/etc/systemd/system/${unit}"
+done
+sudo -u "${SVC_USER}" mkdir -p "${APP_DIR}/data/update"
+
 sudo systemctl daemon-reload
 sudo systemctl enable --now "${SERVICE_NAME}"
+sudo systemctl enable --now model-router-mcp-update.path
 sudo systemctl status "${SERVICE_NAME}" --no-pager || true
 
 echo ">> done. Health: curl -fsS http://127.0.0.1:${PORT}/health"

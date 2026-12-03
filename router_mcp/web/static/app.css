@@ -263,3 +263,8 @@ fieldset.block table { width:100%; margin-bottom:8px; }
   background:#262b34; border:1px solid var(--border); padding:10px 16px; border-radius:8px; }
 .work-list { margin:0; padding-left:18px; }
 .work-list li { margin-bottom:4px; }
+
+/* «Версия и обновление» on «Обзор»: the incoming commits and the steps of an
+   update are lists under a table, and a tool's own error text can be long. */
+#update-card .work-list { margin:10px 0; }
+#update-error { white-space:pre-wrap; max-height:240px; overflow:auto; margin:10px 0 0; }

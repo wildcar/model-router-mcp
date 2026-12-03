@@ -174,6 +174,47 @@ bash /opt/model-router-mcp/deploy/deploy.sh
 It pulls `origin/main` (as `modelrouter`), reinstalls deps, restarts the service,
 and waits for `/health`. Override `APP_DIR`, `SVC_USER`, `BRANCH`, `PORT` via env.
 
+### Updating from the console
+
+«Обзор», card «Версия и обновление»: «Проверить обновления» lists the commits
+the branch has ahead of the installation, «Обновить и перезапустить» moves to
+them. Contract: `AGENTS/SPEC.md`, "Update from the console (53)".
+
+The service cannot do this by itself here: its unit mounts the code read-only
+and every process it starts ends with it. So the console writes
+`data/update/request.json`, a path unit sees the write and starts the runner
+as `modelrouter`. Once per host:
+
+```bash
+cd /opt/model-router-mcp
+for u in model-router-mcp-update.path model-router-mcp-update.service; do
+  sed -e 's|__APP_DIR__|/opt/model-router-mcp|g' -e 's|__SVC_USER__|modelrouter|g' \
+      deploy/$u | sudo tee /etc/systemd/system/$u >/dev/null
+done
+sudo -u modelrouter mkdir -p data/update
+sudo systemctl daemon-reload
+sudo systemctl enable --now model-router-mcp-update.path
+echo 'SELF_UPDATE=request' | sudo -u modelrouter tee -a .env >/dev/null
+sudo systemctl restart model-router-mcp
+```
+
+Do this after the code that knows the setting is deployed: an unknown key in
+`.env` stops the start. (`deploy/install.sh` installs the two units on a new
+host; the line in `.env` is still typed by hand.) Without the line the card says why it is unavailable
+and offers nothing; `SELF_UPDATE=off` hides the buttons.
+
+What the runner does, and in what order, is in the SPEC. Two things to know
+when it goes wrong:
+
+- `journalctl -u model-router-mcp-update` is the runner's own output;
+  `data/update/state.json` is what the card shows.
+- The runner goes forward only by fast-forward. After a `deploy.sh` (which
+  resets hard) the checkout is clean and the button works; a file edited in
+  place on the host blocks it (`dirty`) until the edit is committed or dropped.
+
+`PORT` in `.env` should equal the port in the unit: the runner asks `/health`
+on the port the console request came in on, and falls back to `.env`.
+
 ## Operations
 
 ```bash

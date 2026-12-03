@@ -970,6 +970,47 @@ async def api_notifications_test() -> dict[str, Any]:
     return {"results": results, "ok": all(r["status"] == "ok" for r in results)}
 
 
+class UpdateBody(BaseModel):
+    # The remote head the operator saw in the last check, in full.
+    to: str
+
+
+def _active_runs() -> int:
+    registry = get_core().runs
+    return registry.active_count() if registry is not None else 0
+
+
+@api_router.get("/update")
+async def api_update_state() -> dict[str, Any]:
+    """The commit that runs, what the last check found and how the last
+    update went (SPEC, «Update from the console (53)»). Operator only, like
+    the two routes below: none is marked for project tokens."""
+    return get_core().updates.describe(active_runs=_active_runs())
+
+
+@api_router.post("/update/check")
+async def api_update_check() -> dict[str, Any]:
+    """Ask the repository what is new. The fetch is the runner's; this waits
+    for it a little and answers with the state either way."""
+    caller = require_caller()
+    return await get_core().updates.check(user=caller.user, active_runs=_active_runs())
+
+
+@api_router.post("/update", status_code=202)
+async def api_update_start(body: UpdateBody, http_request: Request) -> dict[str, Any]:
+    """Move the installation to the commit of the last check and restart it.
+
+    202: the answer only says the request was written. The process that
+    answers is the one about to be stopped, so the console polls `GET /update`
+    through the restart."""
+    caller = require_caller()
+    server = http_request.scope.get("server") or (None, None)
+    port = server[1] if isinstance(server[1], int) else None
+    return await get_core().updates.start(
+        body.to, user=caller.user, port=port, active_runs=_active_runs()
+    )
+
+
 @api_router.get("/usage")
 @project_api
 async def api_usage(

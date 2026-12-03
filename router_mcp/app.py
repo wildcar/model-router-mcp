@@ -33,6 +33,7 @@ from router_mcp.domain.errors import (
 from router_mcp.logging_config import setup_logging
 from router_mcp.mcp_server.tools import mcp
 from router_mcp.runtime import get_core, set_core
+from router_mcp.selfupdate.service import write_pid_file
 from router_mcp.web import retention
 from router_mcp.web.api import api_router, blob_router
 from router_mcp.web.auth import (
@@ -347,6 +348,9 @@ def build_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # Before anything that can fail or take long: an update runner that
+        # stopped the previous process has to know which one came after it.
+        write_pid_file(settings)
         core = await build_core(settings)
         set_core(core)
         logger.info(
@@ -373,6 +377,10 @@ def build_app(settings: Settings | None = None) -> FastAPI:
             )
         try:
             async with mcp.session_manager.run():
+                # An update whose runner is gone gets its outcome here, from
+                # the commit this process started on.
+                if core.updates is not None:
+                    core.updates.startup()
                 yield
         finally:
             for task in tasks:

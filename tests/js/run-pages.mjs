@@ -97,7 +97,40 @@ const fxState = {
     fetched_at: '2026-12-02T06:00:00+00:00' }],
 };
 
+// «Версия и обновление»: two commits ahead, one of them touching the
+// dependencies, and an earlier update that was rolled back.
+const updateState = {
+  mode: 'direct', reason: null, branch: 'main',
+  running: { commit: 'a'.repeat(40), short: 'aaaaaaa', subject: 'docs: the running one',
+    at: '2026-12-02T07:00:00+00:00' },
+  disk: { commit: 'a'.repeat(40), short: 'aaaaaaa', subject: 'docs: the running one' },
+  started_at: '2026-12-02T07:10:00+00:00',
+  check: { status: 'ok', at: '2026-12-03T06:00:00+00:00', request_id: 'c1', behind: 2, ahead: 0,
+    head: { commit: 'a'.repeat(40), short: 'aaaaaaa', subject: 'docs: the running one' },
+    remote: { commit: 'c'.repeat(40), short: 'ccccccc', subject: 'feat: the newest' },
+    commits: [
+      { commit: 'c'.repeat(40), short: 'ccccccc', subject: 'feat: the newest',
+        at: '2026-12-03T05:00:00+00:00' },
+      { commit: 'b'.repeat(40), short: 'bbbbbbb', subject: 'fix: the one before',
+        at: '2026-12-03T04:00:00+00:00' },
+    ],
+    deps_changed: true, weights_changed: false, blockers: [] },
+  update: { status: 'rolled_back', from: '9'.repeat(40), to: 'a'.repeat(40),
+    requested_by: 'admin', started_at: '2026-12-01T10:00:00+00:00',
+    finished_at: '2026-12-01T10:03:00+00:00', backup: '/data/router.db.before-update-9999999',
+    steps: [{ code: 'fetch', at: '', detail: '' }, { code: 'put_back', at: '', detail: '' }],
+    warnings: [], error: { code: 'no_health', detail: '120 s' } },
+  pending: null, busy: false, restart_needed: false, can_update: true, blockers: [],
+  active_runs: 3,
+};
+
 const ROUTES = {
+  '/api/v1/update': updateState,
+  'POST /api/v1/update/check': updateState,
+  // Accepted, not yet picked up; the next read finds no trace of the request,
+  // which the page has to say and not take the old outcome for its own.
+  'POST /api/v1/update': { ...updateState, busy: true,
+    pending: { id: 'r2', action: 'apply', at: '', waiting_seconds: 0, stuck: false } },
   '/api/v1/capabilities': fixture('capabilities'),
   '/api/v1/registry/tree': fixture('tree'),
   '/api/v1/registry/models': fixture('models'),
@@ -288,6 +321,39 @@ await runPage('overview', 'overview', (doc) => {
     doc.querySelector('#notify').textContent.includes('content_filter'));
   check('обзор: судьба последних ошибок показана',
     doc.querySelector('#notify').textContent.includes('код в тишине'));
+});
+
+await runPage('overview', 'overview', async (doc, calls, settleNow) => {
+  await settleNow();
+  const facts = doc.getElementById('update-facts').textContent;
+  check('обновление: работающий коммит назван', facts.includes('aaaaaaa · docs: the running one'),
+    facts.slice(0, 120));
+  check('обновление: число новых коммитов в заголовке',
+    text(doc, 'update-state').includes('Новых коммитов: 2'), text(doc, 'update-state'));
+  check('обновление: входящие коммиты перечислены',
+    doc.getElementById('update-commits').children.length === 2
+    && doc.getElementById('update-commits').textContent.includes('feat: the newest'));
+  check('обновление: смена зависимостей названа',
+    text(doc, 'update-notes').includes('зависимости'), text(doc, 'update-notes'));
+  check('обновление: прошлый откат виден словами и шагами',
+    facts.includes('возвращён прежний') && facts.includes('запустил admin')
+    && doc.getElementById('update-steps').children.length === 2
+    && text(doc, 'update-error').includes('служба не ответила'), text(doc, 'update-error'));
+  check('обновление: копия базы названа', facts.includes('before-update-9999999'));
+  check('обновление: кнопка обновления показана', doc.getElementById('update-apply').hidden === false);
+
+  doc.getElementById('update-check').dispatch('click');
+  await settleNow();
+  check('обновление: проверка уходит на сервер',
+    calls.some((c) => c.method === 'POST' && c.url.endsWith('/update/check')));
+
+  doc.getElementById('update-apply').dispatch('click');
+  await settleNow();
+  const sent = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/update'));
+  check('обновление: уходит полный коммит из проверки',
+    sent && JSON.parse(sent.body).to === 'c'.repeat(40), sent && sent.body);
+  check('обновление: чужой прошлый исход не выдан за свой',
+    !text(doc, 'toast').includes('Служба обновлена'), text(doc, 'toast'));
 });
 
 await runPage('logs', 'logs', async (doc, _calls, settleNow) => {

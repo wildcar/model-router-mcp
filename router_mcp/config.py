@@ -313,6 +313,18 @@ class Settings(BaseSettings):
         default=21600, alias="FX_REFRESH_INTERVAL_SECONDS"
     )
 
+    # --- update from the console (SPEC 53) ---------------------------------
+    # Who starts the update runner: `auto` lets this process start it when it
+    # may write its own checkout (and says why not otherwise), `request`
+    # leaves it to the host's path unit (deploy/model-router-mcp-update.*),
+    # `direct` is `auto` on the operator's word that a supervisor restarts the
+    # service, `off` hides the buttons. The target is always the head of this branch on
+    # `origin`; the extras are what the package is reinstalled with when
+    # `pyproject.toml` changes.
+    self_update: str = Field(default="auto", alias="SELF_UPDATE")
+    self_update_branch: str = Field(default="main", alias="SELF_UPDATE_BRANCH")
+    self_update_extras: str = Field(default="anthropic,local", alias="SELF_UPDATE_EXTRAS")
+
     # `extra="allow"` only so that `PROVIDER_<ID>_API_KEY` lines survive the
     # load; the validator below refuses every other unknown key, exactly as the
     # default `forbid` did. A typo in `.env` still stops the start.
@@ -329,6 +341,23 @@ class Settings(BaseSettings):
         if value not in ("cbr", "off"):
             raise ValueError(f"FX_SOURCE must be cbr or off, got {self.fx_source!r}")
         self.fx_source = value
+        return self
+
+    @model_validator(mode="after")
+    def _self_update_is_known(self) -> "Settings":
+        # Same rule as FX_SOURCE: a typo must not quietly mean "on".
+        value = (self.self_update or "").strip().lower()
+        if value not in ("auto", "direct", "request", "off"):
+            raise ValueError(
+                f"SELF_UPDATE must be auto, direct, request or off, got {self.self_update!r}"
+            )
+        self.self_update = value
+        # These two end up on git's and pip's command lines. Refused here, at
+        # the start, and not in the runner, where nobody would see why.
+        if not re.fullmatch(r"[A-Za-z0-9._/][A-Za-z0-9._/-]{0,99}", self.self_update_branch or ""):
+            raise ValueError(f"SELF_UPDATE_BRANCH is not a branch name: {self.self_update_branch!r}")
+        if not re.fullmatch(r"[A-Za-z0-9_,-]*", self.self_update_extras or ""):
+            raise ValueError(f"SELF_UPDATE_EXTRAS is not a list of extras: {self.self_update_extras!r}")
         return self
 
     @model_validator(mode="after")

@@ -102,6 +102,7 @@ on it; adapters never touch storage/mcp directly.
 50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
 51. ✅ A new project comes in by invitation and by nothing else: the administrator issues a one-time link, its holder (a person on a page or an agent over JSON) fills in an application, asks questions in a thread and, once the administrator approves, collects the project's token at the same link, once. Both sides are plain HTTP calls, so a model can work either. See «Invitations». [ADR-0011, §7a]
 52. ✅ A caller without access is bounded before any token is checked: per client address the nginx template limits requests (`/mcp` and the API; the sign-in page and invitation links separately) and connections, and the application counts unknown tokens and stops looking them up, while a live token from the same address still passes. See «Who is calling» and «Deployment».
+53. ✅ The service is updated from the console: «Обзор» shows the commit that runs, asks the repository what is new, and one button moves the installation to the head of its branch — fetched, fast-forwarded, import-checked, restarted, and put back if it does not answer `/health`. The work is done by a separate process, never by the web process itself. See «Update from the console (53)».
 
 ## Tasks, media and billing groups (30)
 
@@ -1448,7 +1449,11 @@ Filters, search, page, sorting, the selected row, the active tab and `?log=`
 live in the address; the live tail, collapsed nodes, the prompt draft and the
 theme do not. «Обзор» carries, above the recent errors, an «Оповещения» card:
 channels or «выключены», the mute lists, the counters and the fate of the last
-five failures, and «Отправить пробное» (see Notifications (39)).
+five failures, and «Отправить пробное» (see Notifications (39)). Under the
+work list it carries «Версия и обновление»: the commit that runs, the result
+of the last check with the incoming commits, «Проверить обновления» and
+«Обновить и перезапустить», and the steps of an update while it goes and
+after (see Update from the console (53)).
 
 The «Прогон» form is generated from capabilities, so a field is present exactly
 when the adapter behind the chosen pair reads it. Model choice has two modes
@@ -1566,6 +1571,107 @@ log saw: calls, errors and p50 per tool, and the clients that made them. Tools
 the log knows and the build no longer exposes are reported separately. There is
 no sessions screen: ADR-0003 makes the server stateless, so it would be empty by
 construction.
+
+### Update from the console (53)
+
+An operator updates the installation from «Обзор», card «Версия и обновление».
+The target is always the head of the installation's own branch on `origin`
+(`SELF_UPDATE_BRANCH`, default `main`): the request names no address, no
+branch and no command, only the commit the operator saw.
+
+**Who does the work.** A separate process, the runner
+(`python -m router_mcp.selfupdate --request <file>`), and never the web
+process: the web process only writes `data/update/request.json` and reads
+`data/update/state.json`. `SELF_UPDATE` says how the runner is started:
+
+| Value | The runner is started by | For |
+|---|---|---|
+| `auto` (default) | the web process, detached, in a session of its own | a daemon of launchd: the process may write its own checkout and is a child of process 1, so something starts it again. Under systemd (`needs_unit`), over a read-only checkout (`read_only`) or started from a shell (`no_supervisor`) it resolves to «unavailable» and says why |
+| `direct` | the same | the operator's word that a supervisor restarts the service, where `auto` cannot see one |
+| `request` | the host: a systemd path unit that watches the request file (`deploy/model-router-mcp-update.path` and `.service`, installed by `deploy/install.sh`) | the hardened unit, whose process cannot write the code and whose children die with it |
+| `off` | nobody | the card only shows the commit that runs |
+
+Without `git`, or when the code is not a checkout, the feature is off whatever
+the setting says. `SELF_UPDATE_BRANCH` and `SELF_UPDATE_EXTRAS` are checked at
+the start of the service (they end up on command lines); a value that is not a
+branch name or a list of extras stops the start.
+
+The request file is written by the less trusted side (under the hardened unit
+the web process cannot write the code, the runner can). So the runner takes
+from it a commit id, the process to stop and the port to ask, and nothing
+else; it follows no link in `data/update` (the lock is opened without
+truncation and with `O_NOFOLLOW`, the state is written to a fresh file and
+renamed, a directory that is a link is refused); and the process to stop must
+be the one in `data/update/router.pid`, which the service writes as the first
+thing it does at a start.
+
+One runner works at a time, under a lock on `data/update/lock`; a second one
+waits. That lock, not a process id, is how the service knows a runner is at
+work. A request written while another is being answered is answered by the
+same runner afterwards. While a request is unanswered and younger than thirty
+seconds the two POST routes answer 409; older than that it is reported as
+`stuck` and no longer holds anything.
+
+**Check** (`POST /api/v1/update/check`). The runner fetches the branch and
+records: the commit on disk, the remote head, how many commits behind and
+ahead, the incoming commits (short id, subject, time; fifty at most), whether
+`pyproject.toml` or `deploy/fetch-models.sh` changes, and what blocks an
+update: `dirty` (tracked files edited in place), `diverged` (local commits the
+remote does not have), `other_branch`. The handler waits up to twenty seconds
+for the runner and answers with the state either way.
+
+**Update** (`POST /api/v1/update`, body `{"to": "<40 hex>"}`, answers 202).
+Refused with 409 unless the last check found exactly that commit as the remote
+head, at least one commit behind and nothing blocking, and no update is under
+way, and unless the checkout is at the commit that runs. Before the request
+is written the database is copied to
+`<db>.before-update-<short commit>-<UTC time>` (the three newest are kept).
+The runner then:
+
+1. fetches again and refuses if the remote head is no longer the commit asked
+   for (`target_moved`) or a blocker appeared;
+2. fast-forwards the checkout (`git merge --ff-only`), nothing else: a local
+   edit is never discarded;
+3. reinstalls the package when `pyproject.toml` changed (`pip` of the
+   environment, else `uv`; extras from `SELF_UPDATE_EXTRAS`, default
+   `anthropic,local`), and runs `deploy/fetch-models.sh` when that file
+   changed (its failure is a warning);
+4. imports the application with the new code. Whatever goes wrong up to and
+   including this step, a signal to the runner and an error of its own
+   included (`interrupted`, `runner_error`), the checkout goes back to the
+   old commit and the running process is left alone;
+5. ends the running process (SIGTERM, SIGKILL after 45 s) and waits for the
+   supervisor's new one to answer `/health` (two minutes);
+6. if it does not: puts the old commit back, ends the process that started
+   on the new code (known by the process-id file even when it never came up)
+   and waits for the one after it. The outcome is then `rolled_back`, or
+   `failed` when the service does not answer on the old code either.
+
+Dependencies and the database are not rolled back; the state names the copy
+of the database. Runs in flight are interrupted like at any restart (27); the
+card says how many there are before the operator confirms.
+
+**State** (`GET /api/v1/update`): `mode` (`direct`, `request`, `off`) and
+`reason` when off; `running` (the commit this process started on), `disk` (the
+commit the checkout is at now) and `started_at`; `check` and `update` as the
+runner wrote them (`update.status`: `running`, `restarting`, `ok`, `failed`,
+`rolled_back`; `steps` with a code and a time each; `error` with a code and
+the tool's own text); `pending` when a request has not been picked up yet;
+`busy`; `restart_needed` when `disk` is not `running` (nothing is offered
+until the service is restarted); `can_update` and `blockers`. A check that saw
+another checkout than the present one is not shown. After an update, and
+after one that was put back, the runner writes a fresh check without asking
+the remote. Codes, not sentences: the console words them.
+
+An update whose runner stopped without finishing is given its outcome by the
+service, from the facts: `ok` when the checkout is at the target and so is the
+process that looks; `failed` with `interrupted_on_new_code` when the target is
+on disk under a process that runs something else; `failed` with `interrupted`
+otherwise. The console follows the request it sent by its id, so the outcome
+of an earlier update is never shown as this one's.
+
+All three routes are for the operator's session only. The service does not
+check for updates by itself and tells nobody when one exists.
 
 ### Notifications (39)
 
@@ -1718,6 +1824,9 @@ router_mcp/
                        invites are mixins beside it
   blobs/store.py       on-disk blob store
   mcp_server/          tools (FastMCP), serialize
+  selfupdate/          runner (the separate process: fetch, fast-forward,
+                       import check, restart, put back), service (what the web
+                       process keeps: mode, request file, state) — ADR-0012
   notify/              service (Notifier: mute lists, cooldown, wording),
                        telegram (Bot API), email (smtplib) — failures reach the operator
   web/                 api (JSON, mounted at /api/v1 and /api), views (Run and
@@ -1784,7 +1893,9 @@ everything.
 - Local dev: `uvicorn router_mcp.main:app --host $HOST --port $PORT` (or `python -m router_mcp.main`).
 - Production (this host): runs as systemd service `model-router-mcp.service` under a
   dedicated user `modelrouter`, from `/opt/model-router-mcp`, bound to `127.0.0.1:8088`,
-  behind nginx + TLS on a subdomain. `Restart=always`; updates via `deploy/deploy.sh`.
+  behind nginx + TLS on a subdomain. `Restart=always`; updates via `deploy/deploy.sh`,
+  or from the console once `deploy/install.sh` has installed the update units
+  and `.env` says `SELF_UPDATE=request` (see Update from the console (53)).
   Full runbook: `deploy/DEPLOY.md`. Artifacts: `deploy/model-router-mcp.service`,
   `deploy/install.sh`, `deploy/deploy.sh`, `deploy/nginx-model-router.conf`.
 - The nginx template bounds what one client address may ask before the

@@ -227,6 +227,9 @@ export function installGlobals(doc, routes) {
     setTimeout: (fn) => fn(),
   };
   globalThis.localStorage = globalThis.window.localStorage;
+  // Pages call these bare, as a browser lets them.
+  globalThis.confirm = globalThis.window.confirm;
+  globalThis.location = globalThis.window.location;
   // Node 24 defines `navigator` as a getter, so it has to be replaced rather
   // than assigned.
   Object.defineProperty(globalThis, 'navigator', {

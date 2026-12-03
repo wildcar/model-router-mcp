@@ -42,6 +42,24 @@
   <p id="work-empty" class="hint" hidden>Ничего не требует внимания.</p>
 </section>
 
+{# The commit that runs and the way to the next one. It sits on this screen
+   because this is where the installation itself is looked at: the service
+   tile above, storage and notifications below. One block is not a screen. #}
+<section class="card" id="update-card">
+  <h2>Версия и обновление</h2>
+  <p id="update-state" class="hint">—</p>
+  <table class="kv"><tbody id="update-facts"></tbody></table>
+  <ul id="update-commits" class="work-list mono" hidden></ul>
+  <p id="update-notes" class="hint" hidden></p>
+  <div class="row actions">
+    <button id="update-check" type="button">Проверить обновления</button>
+    <button id="update-apply" type="button" hidden>Обновить и перезапустить</button>
+    <span class="hint" id="update-hint"></span>
+  </div>
+  <ol id="update-steps" class="work-list" hidden></ol>
+  <pre id="update-error" class="mono" hidden></pre>
+</section>
+
 {# Retention lives next to the size the tiles report: the number that makes an
    operator want to delete something is the number they should be looking at
    while they decide (§21). #}

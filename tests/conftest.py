@@ -20,6 +20,10 @@ from router_mcp.config import Settings
 # rate from the Central Bank's server unless told not to. Set for the process,
 # before any `Settings` is made: no test may depend on that server answering.
 os.environ["FX_SOURCE"] = "off"
+# The update from the console works on the checkout the tests run from. It is
+# tested on temporary repositories (tests/test_selfupdate.py); everywhere else
+# it is off, so no app built in a test writes a process id or a request here.
+os.environ["SELF_UPDATE"] = "off"
 
 
 @pytest.fixture(scope="session")

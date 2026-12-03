@@ -1,0 +1,14 @@
+[Unit]
+Description=Model Router MCP: watch for an update requested from the console
+
+# The service cannot update itself: its unit mounts the code read-only and
+# every process it starts ends with it. It writes a request file into its data
+# directory instead, and this unit starts the runner when that file is written.
+# See AGENTS/SPEC.md, "Update from the console (53)".
+
+[Path]
+PathChanged=__APP_DIR__/data/update/request.json
+Unit=model-router-mcp-update.service
+
+[Install]
+WantedBy=multi-user.target

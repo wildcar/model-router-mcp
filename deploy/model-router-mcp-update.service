@@ -1,0 +1,22 @@
+[Unit]
+Description=Model Router MCP: update runner (started by model-router-mcp-update.path)
+After=network-online.target
+# Every check from the console is one start of this unit; the default limit
+# (five starts in ten seconds) would fail the path unit on an impatient hand.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# The service user, not root: it owns the checkout and holds the deploy key,
+# and it may signal the service's process, which systemd then starts again
+# (Restart=always). Nothing here needs more than that.
+User=__SVC_USER__
+Group=__SVC_USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__APP_DIR__/.env
+# The branch, the extras and the port come from .env; the request file only
+# names the commit, and the runner takes it only if the fetch returns the same.
+ExecStart=__APP_DIR__/.venv/bin/python -m router_mcp.selfupdate --request __APP_DIR__/data/update/request.json
+# A reinstall of dependencies and a download of weights fit in this.
+TimeoutStartSec=3600
+NoNewPrivileges=true
