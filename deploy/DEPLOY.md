@@ -147,6 +147,14 @@ the `@too_many_requests` location with its `error_page 429` lines, which make
 the refusal a JSON error for programs; and the four new locations (`= /login`,
 `/invite/`, `/api/v1/invite/`, `/api/`).
 
+The OpenAI-compatible API (since 2026-12-21, ADR-0013): the template has a
+`location /v1/` with the `mr_calls` limit, `proxy_buffering off` and the 3600s
+timeouts of `/mcp`. A live config without it still serves `/v1` through
+`location /`, and still streams, because the application sends
+`X-Accel-Buffering: no` with every streamed answer; what it lacks is the
+request limit, the JSON 429 and any answer longer than 600 seconds. Port the
+block by hand, as below.
+
 Do **not** copy this file over a config that is already live: certbot rewrites
 `/etc/nginx/sites-available/model-router` in place, adding the TLS server block,
 the real `server_name` and the 80 to 443 redirect. Copying the repo template over

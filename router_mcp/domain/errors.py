@@ -55,6 +55,18 @@ class BadRequest(RouterError):
     http_status = 400
 
 
+class UnsupportedParameter(BadRequest):
+    """The request needs a parameter the chosen model's adapter does not send.
+
+    Only for the ones that change what the answer is (`tools`,
+    `response_format`): dropping them without a word would return prose to a
+    caller waiting for a function call. Raised before the provider is called,
+    so nothing was spent (ADR-0013).
+    """
+
+    code = "unsupported_parameter"
+
+
 class NotFound(RouterError):
     """The addressed resource (log entry, blob, provider row) does not exist."""
 
@@ -281,6 +293,19 @@ class ProviderError(RouterError):
 
     code = "provider_error"
     http_status = 502
+
+
+class StreamInterrupted(ProviderError):
+    """The provider stopped after part of a streamed answer had gone out.
+
+    Its own code because the two things done about an upstream failure are
+    both wrong here. A fallback policy must not retry: the caller already
+    holds the first half, and another model would begin a second answer in
+    the middle of it. And the run is not free: the provider very likely
+    billed what it wrote, so the row keeps `cost_unknown` (ADR-0013).
+    """
+
+    code = "stream_interrupted"
 
 
 class ResponseTruncated(ProviderError):

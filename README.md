@@ -7,7 +7,8 @@ logs every request/response by an external user id, computes per-request cost,
 and ships a web console for testing and registry administration.
 
 The MCP surface is served over **Streamable HTTP** at `/mcp`; the same process
-serves a web UI at `/`.
+serves a web UI at `/`, a REST API at `/api/v1` and an OpenAI-compatible API at
+`/v1`.
 
 ## Quick start
 
@@ -23,6 +24,29 @@ uvicorn router_mcp.main:app --host 127.0.0.1 --port 8000
 - Registry admin: <http://127.0.0.1:8000/registry>
 - Request logs & per-user usage: <http://127.0.0.1:8000/logs>
 - MCP endpoint (Streamable HTTP): `http://127.0.0.1:8000/mcp`
+- OpenAI-compatible API: base URL `http://127.0.0.1:8000/v1`, the project token
+  as the API key
+
+## OpenAI-compatible API
+
+An application written for the OpenAI API moves to the router by changing its
+base URL and key:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="mrp_…")
+client.chat.completions.create(
+    model="gpt-4.1-mini",   # a name from client.models.list()
+    messages=[{"role": "user", "content": "ping"}],
+)
+```
+
+`GET /v1/models` and `POST /v1/chat/completions` are served, with `stream`,
+`tools` and `response_format`. The project's grant, its monthly limit and the
+journal apply as on the other two APIs. Streaming and function calls need the
+model to be on an OpenAI-compatible connection («Подключения» in the console);
+the built-in adapters answer text. See `docs/adr/0013-openai-shaped-door.md`.
 
 ## MCP tools
 
@@ -50,7 +74,7 @@ sudo bash deploy/install.sh     # first time (after clone + .env, see runbook)
 bash deploy/deploy.sh           # update: pull, reinstall, restart, health-check
 ```
 
-`GET /health` is open. `/mcp` and `/api/v1` take a project token,
+`GET /health` is open. `/mcp`, `/api/v1` and `/v1` take a project token,
 `Authorization: Bearer mrp_…`: every caller is a project with its own token and
 its own list of models, created in the console under «Проекты». The console
 itself signs in on `/login`.

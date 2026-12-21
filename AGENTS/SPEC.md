@@ -103,6 +103,7 @@ on it; adapters never touch storage/mcp directly.
 51. ✅ A new project comes in by invitation and by nothing else: the administrator issues a one-time link, its holder (a person on a page or an agent over JSON) fills in an application, asks questions in a thread and, once the administrator approves, collects the project's token at the same link, once. Both sides are plain HTTP calls, so a model can work either. See «Invitations». [ADR-0011, §7a]
 52. ✅ A caller without access is bounded before any token is checked: per client address the nginx template limits requests (`/mcp` and the API; the sign-in page and invitation links separately) and connections, and the application counts unknown tokens and stops looking them up, while a live token from the same address still passes. See «Who is calling» and «Deployment».
 53. ✅ The service is updated from the console: «Обзор» shows the commit that runs, asks the repository what is new, and one button moves the installation to the head of its branch — fetched, fast-forwarded, import-checked, restarted, and put back if it does not answer `/health`. The work is done by a separate process, never by the web process itself. See «Update from the console (53)».
+54. ✅ An OpenAI-compatible API on `/v1`: `GET /v1/models` and `POST /v1/chat/completions`, with `stream`, `tools` and `response_format`, behind the same project token, grant, limit and journal. A client written for OpenAI changes its base URL and key. Streaming and function calls are real on `openai-compat` connections; the built-in adapters answer text, whole. See «The OpenAI-compatible API (54)». [ADR-0013]
 
 ## Tasks, media and billing groups (30)
 
@@ -443,9 +444,9 @@ invitations (51) are implemented; the rest of the section is marked planned.
 ### Who is calling (42)
 
 - **One gate** (`app.GateMiddleware`), three kinds of path:
-  - `/mcp` takes `Authorization: Bearer <project token>` and nothing else: no
-    console session, and no exemption on an installation without a console
-    login. A program is always a project.
+  - `/mcp` and `/v1` take `Authorization: Bearer <project token>` and nothing
+    else: no console session, and no exemption on an installation without a
+    console login. A program is always a project.
   - `/api/*` and `/blobs/*` take a project token or the console's session. A
     session is the operator and is booked to the built-in project `console`
     (`all_models`, no tokens, cannot be suspended). With `WEB_AUTH_HTPASSWD`
@@ -715,8 +716,13 @@ are: described by the code and the settings, only switched on and off.
 - **Tasks**: `text-to-text`, `image-to-text` (pictures inline as data URIs, a
   server is never handed a link), `text-to-image` (`POST /images/generations`),
   `image-to-image` (`POST /images/edits`, multipart, `mask` by role).
-  Parameters: `temperature`, `max_tokens`, `top_p` for chat; `size`, `quality`,
-  `n` for images; a row's `extra_params` lets its own knobs through.
+  Parameters: `temperature`, `max_tokens`, `top_p` for chat, plus the rest of
+  OpenAI's chat schema forwarded as sent (`PASSTHROUGH_PARAMS`: `stop`, `seed`,
+  `response_format`, `tools`, `tool_choice` and the others listed under «The
+  OpenAI-compatible API»); `size`, `quality`, `n` for images; a row's
+  `extra_params` lets a server's own knobs through. An answer may be function
+  calls with no text. With a listener installed (`domain/stream.py`) a chat is
+  requested as a stream and relayed chunk by chunk.
 - **Catalog** (`GET /models`): ids, `context_length` / `max_model_len` when
   given, tasks from an OpenRouter-shaped `architecture` block when given, else
   `text-to-text`. Rows of an `internal` provider are free as a fact (zero
@@ -1025,7 +1031,9 @@ provider_status, retry_after_s, hint}}`.
 
 | Code | Status | Raised when |
 |---|---|---|
-| `bad_request` | 400 | caller sent a malformed value |
+| `bad_request` | 400 | caller sent a malformed value, or a model was asked for a task its row does not declare |
+| `unsupported_parameter` | 400 | the request carries `tools`, `functions` or a non-text `response_format` and the model's adapter would drop it; refused before the provider is called |
+| `stream_interrupted` | 502 | a provider stopped after part of a streamed answer had gone out; never retried by a fallback policy, the row keeps `cost_unknown` |
 | `not_found` | 404 | log entry or blob does not exist |
 | `invite_expired` | 410 | an invitation link past its date (a revoked or unknown one is `not_found`) |
 | `too_many_attempts` | 429 | ten unknown tokens, or ten wrong invitation codes, from one address in ten minutes; `retry_after_s` and a `Retry-After` header say how long |
@@ -1118,6 +1126,99 @@ adapter reads. The adapter builds its payload from that same tuple, and anything
 the caller sent outside it comes back as `ignored_params` on the run: silently
 dropping `tools` or `seed` lets a caller pay for a request that ignored half of
 what they asked for.
+
+`PASSTHROUGH_PARAMS` is the second declaration: names an adapter forwards as
+the caller sent them and the console does not draw (everything in
+`SUPPORTED_PARAMS` becomes a form field on «Прогон»). They count as read, so
+they are not reported as ignored.
+
+`RouterRequest.required_params` names the parameters a request cannot do
+without. A model whose adapter declares none of the two ways for one of them
+is refused in the plan with `unsupported_parameter`, and a substitute on the
+fallback ladder that would drop it is left out.
+
+A request that pins a model id and also names a provider means that pair, and
+gets it when the caller may use it; otherwise the id is resolved as if no
+provider were named.
+
+### The OpenAI-compatible API (54)
+
+`router_mcp/web/openai_api.py`; the reasoning is in
+`docs/adr/0013-openai-shaped-door.md`. Base URL `https://<router>/v1`, API key
+the project token. The door takes a project token only.
+
+| Route | Answers |
+|---|---|
+| `GET /v1/models` | `{object: "list", data: [...]}`: the granted, live rows that declare `text-to-text` or `image-to-text`. Each has OpenAI's `id`, `object`, `created`, `owned_by` and the router's `provider`, `model_id`, `display_name`, `tasks`, `context_length` |
+| `GET /v1/models/{name}` | one of them; 404 for a name the project does not hold |
+| `POST /v1/chat/completions` | a `chat.completion`, or with `stream: true` server-sent `chat.completion.chunk` events closed by `data: [DONE]` |
+| anything else under `/v1` | 404 `not_found` |
+
+- **A model's name** is the registry id. An id served by two of the project's
+  connections is listed as `provider/model` once per connection; that form is
+  accepted for any row. A name from the list means the row it is listed for.
+  An id with a slash of its own that spells another row's `provider/model` is
+  listed in full too, so no name stands for two rows.
+- **The request.** `model` and a non-empty `messages` are required. `user`
+  becomes `external_user_id` (`anonymous` when absent) and is not forwarded.
+  `n` other than 1 is refused. `fallback` is the router's policy, as on
+  `/api/v1/chat`. `stream` must be a boolean. Every other field goes to
+  `params`. A message with an `image_url` part makes the task
+  `image-to-text`, which the row must declare.
+- **The conversation.** `openai-compat`, `openrouter` and `deepseek` get
+  `messages` as written (`ProviderAdapter.OPENAI_MESSAGES`). Any other adapter
+  gets it as plain `{role, content}` text (`plain_text_messages`); a history
+  with a picture, a function call or a tool's result is refused for such a
+  model with `unsupported_parameter`, `param: "messages"`.
+  The journal row has `channel = "api"`, `tool = "v1/chat/completions"`.
+- **Parameters an `openai-compat` connection forwards:** `temperature`,
+  `max_tokens`, `top_p`, `max_completion_tokens`, `stop`, `seed`,
+  `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`,
+  `top_logprobs`, `response_format`, `tools`, `tool_choice`,
+  `parallel_tool_calls`, `functions`, `function_call`, `reasoning_effort`.
+  Other adapters send their own set; the rest is named in
+  `x_router.ignored_params`, except the required ones (above).
+- **The answer.** `id` is `chatcmpl-mr<log_id>`; headers `x-request-id:
+  mr-<log_id>` and `x-router-log-id`. `choices[0].message` is the provider's
+  assistant message where the provider is OpenAI-shaped (`tool_calls`,
+  `refusal` and the like survive), else `{role, content}`. `finish_reason` is
+  normalized to OpenAI's words. `usage` has the three counts and, when known,
+  `prompt_tokens_details.cached_tokens` and
+  `completion_tokens_details.reasoning_tokens`. `x_router` adds `log_id`,
+  `provider`, `model_id`, `cost_usd`, `cost_rub`, `cost_source`, `latency_ms`,
+  `fallback {requested, reason}` and `ignored_params`. `model` echoes the
+  caller's name unless a fallback substituted another model.
+- **A stream.** Chunks of an `openai-compat` connection are relayed as they
+  arrive, with `id`, `model`, `object` and `created` rewritten. Any other
+  adapter answers whole and the answer is sent as two chunks. The provider is
+  always asked for usage; the client gets a closing chunk with `usage` and
+  `x_router` (and `choices: []`) only with `stream_options.include_usage`. A
+  stream without usage from the provider is booked by an estimate of three
+  characters a token and a thousand a picture
+  (`usage.raw.estimated_by_router`, `cost_source = 'estimated'`). A refusal
+  before the first chunk is an HTTP error with its status; a failure after it,
+  or a stream the provider closes without `finish_reason` or `[DONE]`, is an
+  `error` event and no `[DONE]`. A client that disconnects does not stop the
+  run: it goes on unread, is priced and logged, and is cancelled only after
+  300 seconds, so hanging up cannot keep an answer off the project's limit.
+  A chunk's `model` is the substitute's id once a fallback has stepped in.
+  Responses carry `X-Accel-Buffering: no`.
+- **The journal** keeps a bounded copy of `messages` and `params`: a `data:`
+  address is named with its length, a long string is cut (to 64 characters
+  when it has no spaces), a list at 100 items, each copy at a budget.
+- **Errors** are `{"error": {message, type, param, code, router_type, …}}`
+  with the fields of the error envelope beside them: `type` is OpenAI's class
+  for the status (401 `authentication_error`, 402 `insufficient_quota`, 403
+  `permission_error`, 404 `not_found_error`, 400/413/422
+  `invalid_request_error`, 409 `conflict_error`, 429 `rate_limit_error`, else
+  `api_error`), `code` is the router's code from the table above, `param`
+  names the body field when one is at fault. The header `x-should-retry`
+  carries `retriable`, so OpenAI's clients do not repeat a refusal.
+- **The journal** keeps a `data:` address in a message as its head and length,
+  never the bytes, and a parameter above 8000 characters of JSON as its size.
+  An answer of function calls is stored as their JSON in the answer's text.
+
+Not served: embeddings, images, audio, the Responses API, CORS.
 
 ### Web search (normalized `web_search`)
 
@@ -1804,7 +1905,7 @@ router_mcp/
   bootstrap.py         build_core(): wires DB, adapters, registry, router
   runtime.py           process-wide AppCore handle for MCP tools
   logging_config.py
-  domain/              modality, messages, errors, progress (pure types and
+  domain/              modality, messages, errors, progress, stream (pure types and
                        the ContextVar sink work in flight reports through)
   providers.py         ProviderRows: adapters of providers that are rows (44)
   adapters/            base (ABC + RetryClientMixin), _subprocess (CLI helper),
@@ -1829,8 +1930,9 @@ router_mcp/
                        process keeps: mode, request file, state) — ADR-0012
   notify/              service (Notifier: mute lists, cooldown, wording),
                        telegram (Bot API), email (smtplib) — failures reach the operator
-  web/                 api (JSON, mounted at /api/v1 and /api), views (Run and
-                       error envelopes), capabilities (matrix from adapters),
+  web/                 api (JSON, mounted at /api/v1 and /api), openai_api (the
+                       OpenAI-compatible API at /v1), views (Run and error
+                       envelopes), capabilities (matrix from adapters),
                        labels (the glossary), health (summary + key probes),
                        mcp_summary (tool inventory), runs (the in-process run
                        registry), retention (lifetimes, preview, purge),
@@ -1925,7 +2027,8 @@ everything.
 - ✅ Phases 0–4 + deploy wrapper complete and tested: OpenRouter chat, image
   (Codex), STT (Deepgram), TTS (ElevenLabs), direct DeepSeek + Claude API, and
   CLI engines (`codex`/`claude`).
-- ⏳ Phases 5–6 per the plan: registry admin polish, hardening, optional streaming.
+- ⏳ Phases 5–6 per the plan: registry admin polish, hardening. Streaming
+  exists for chat on `/v1` (54); the CLI engines and the other doors answer whole.
 
 See `AGENTS/STATE.md` for the live Now / Next snapshot.
 

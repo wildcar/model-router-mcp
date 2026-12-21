@@ -37,6 +37,8 @@ class DeepSeekAdapter(RetryClientMixin, ProviderAdapter):
     env_var = "DEEPSEEK_API_KEY"
     supported_tasks = {Task.TEXT_TO_TEXT}
     SUPPORTED_PARAMS = {Task.TEXT_TO_TEXT: ("temperature", "max_tokens", "top_p")}
+    # The list goes to DeepSeek as written, and its API is OpenAI's.
+    OPENAI_MESSAGES = True
 
     def __init__(
         self,

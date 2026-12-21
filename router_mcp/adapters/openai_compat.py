@@ -28,12 +28,15 @@ from router_mcp.adapters.base import (
     truncated_error,
 )
 from router_mcp.config import provider_key_env
+from router_mcp.domain import progress, stream
 from router_mcp.domain.errors import (
     BadRequest,
     ContentFiltered,
     EmptyResponse,
     ProviderError,
+    ProviderTimeout,
     ProviderUnavailable,
+    StreamInterrupted,
 )
 from router_mcp.domain.messages import Attachment, RouterRequest, RouterResponse, Usage
 from router_mcp.domain.task import Task
@@ -48,6 +51,79 @@ IMAGE_TASKS = (Task.TEXT_TO_IMAGE, Task.IMAGE_TO_IMAGE)
 # shared GPU. The chat default of 60 seconds cut such requests off while the
 # server kept working; nginx in front of the router already waits longer.
 READ_TIMEOUT_SECONDS = 300.0
+
+
+class _StreamedChat:
+    """A stream of `chat.completion.chunk` objects folded back into one body.
+
+    The caller already has the chunks; this is for the router, which prices
+    and logs a whole answer. The result has the shape of a non-streamed
+    `/chat/completions` body so one parser reads both.
+    """
+
+    def __init__(self) -> None:
+        self.id: str | None = None
+        self.finish: str | None = None
+        self.usage: dict[str, Any] | None = None
+        self._content: list[str] = []
+        self._refusal: list[str] = []
+        self._tools: dict[int, dict[str, Any]] = {}
+        self._function: dict[str, str] | None = None
+
+    def add(self, chunk: dict[str, Any]) -> None:
+        if self.id is None and isinstance(chunk.get("id"), str):
+            self.id = chunk["id"]
+        if isinstance(chunk.get("usage"), dict):
+            self.usage = chunk["usage"]
+        choices = chunk.get("choices") or []
+        choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+        if choice.get("finish_reason"):
+            self.finish = choice["finish_reason"]
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        if isinstance(delta.get("content"), str):
+            self._content.append(delta["content"])
+        if isinstance(delta.get("refusal"), str):
+            self._refusal.append(delta["refusal"])
+        for call in delta.get("tool_calls") or []:
+            if isinstance(call, dict):
+                self._add_tool(call)
+        legacy = delta.get("function_call")
+        if isinstance(legacy, dict):
+            held = self._function or {"name": "", "arguments": ""}
+            held["name"] = held["name"] or str(legacy.get("name") or "")
+            held["arguments"] += str(legacy.get("arguments") or "")
+            self._function = held
+
+    def _add_tool(self, call: dict[str, Any]) -> None:
+        index = call.get("index")
+        index = index if isinstance(index, int) else len(self._tools)
+        held = self._tools.setdefault(
+            index, {"id": None, "type": "function", "function": {"name": "", "arguments": ""}}
+        )
+        if call.get("id"):
+            held["id"] = call["id"]
+        if call.get("type"):
+            held["type"] = call["type"]
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        # The name comes whole in the first piece; the arguments in pieces.
+        held["function"]["name"] = held["function"]["name"] or str(function.get("name") or "")
+        held["function"]["arguments"] += str(function.get("arguments") or "")
+
+    def body(self) -> dict[str, Any]:
+        message: dict[str, Any] = {
+            "role": "assistant", "content": "".join(self._content) or None,
+        }
+        if self._refusal:
+            message["refusal"] = "".join(self._refusal)
+        if self._tools:
+            message["tool_calls"] = [self._tools[i] for i in sorted(self._tools)]
+        if self._function:
+            message["function_call"] = self._function
+        return {
+            "id": self.id,
+            "choices": [{"message": message, "finish_reason": self.finish}],
+            "usage": self.usage or {},
+        }
 
 
 def _image_part(att: Attachment) -> dict[str, Any] | None:
@@ -69,15 +145,31 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
     }
     _CHAT_PARAMS = ("temperature", "max_tokens", "top_p")
     _IMAGE_PARAMS = ("size", "quality", "n")
-    # The common denominator. A server's own knobs (`response_format`, `seed`,
-    # `chat_template_kwargs`) are let through per model with `extra_params`,
-    # and what a model must always be sent goes into its `default_params`.
+    # The knobs the console draws. A server's own (`chat_template_kwargs`) are
+    # let through per model with `extra_params`, and what a model must always
+    # be sent goes into its `default_params`.
     SUPPORTED_PARAMS = {
         Task.TEXT_TO_TEXT: _CHAT_PARAMS,
         Task.IMAGE_TO_TEXT: _CHAT_PARAMS,
         Task.TEXT_TO_IMAGE: _IMAGE_PARAMS,
         Task.IMAGE_TO_IMAGE: _IMAGE_PARAMS,
     }
+    # The rest of the OpenAI chat schema, forwarded as the caller sent it
+    # (ADR-0013). This server speaks that schema, so a program that worked
+    # against it directly must find the same parameters behind the router.
+    # `stream`, `stream_options` and `n` are not here: the first two are set
+    # by this adapter, and an answer is one choice.
+    _CHAT_PASSTHROUGH = (
+        "max_completion_tokens", "stop", "seed", "frequency_penalty",
+        "presence_penalty", "logit_bias", "logprobs", "top_logprobs",
+        "response_format", "tools", "tool_choice", "parallel_tool_calls",
+        "functions", "function_call", "reasoning_effort",
+    )
+    PASSTHROUGH_PARAMS = {
+        Task.TEXT_TO_TEXT: _CHAT_PASSTHROUGH,
+        Task.IMAGE_TO_TEXT: _CHAT_PASSTHROUGH,
+    }
+    OPENAI_MESSAGES = True
 
     def __init__(
         self,
@@ -139,18 +231,33 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         payload: dict[str, Any] = dict(model.default_params)
         payload["model"] = model.model_id
         payload["messages"] = self._build_messages(request)
-        for key in merge_params(self.SUPPORTED_PARAMS[request.task], model):
+        declared = self.SUPPORTED_PARAMS[request.task] + self.PASSTHROUGH_PARAMS[request.task]
+        for key in merge_params(declared, model):
             if key in request.params:
                 payload[key] = request.params[key]
 
-        data = await self._post_json("/chat/completions", payload)
+        sink = stream.current_sink()
+        if sink is not None:
+            data = await self._chat_stream(payload, sink)
+        else:
+            data = await self._post_json("/chat/completions", payload)
         choices = data.get("choices") or []
         choice0 = choices[0] if choices and isinstance(choices[0], dict) else {}
         message = choice0.get("message") if isinstance(choice0.get("message"), dict) else {}
         text = self._text_of(message.get("content"))
+        tool_calls = [c for c in message.get("tool_calls") or [] if isinstance(c, dict)]
         raw_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         finish = choice0.get("finish_reason")
-        if not text:
+        if not raw_usage and sink is not None:
+            # A server that streams without the closing usage block. A run
+            # with no tokens would be booked at zero and slip past a project's
+            # limit, so the count is estimated and says so.
+            raw_usage = self._estimated_usage(payload, text, tool_calls)
+            progress.emit(
+                "usage", "сервер не прислал usage в потоке: токены оценены по длине текста"
+            )
+        # A function call is an answer: no text is what it looks like.
+        if not text and not tool_calls and not message.get("function_call"):
             if finish == "length":
                 raise truncated_error(
                     f"{self.display_name} model {model.model_id}",
@@ -185,15 +292,139 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             provider=self.name,
             model_id=model.model_id,
             usage=usage,
-            text=text,
+            text=text or None,
+            tool_calls=tool_calls,
             raw_meta={
                 "finish_reason": finish,
                 "provider_request_id": data.get("id"),
                 "provider_cost_usd": reported,
+                # The assistant message as the server wrote it, for an entry
+                # point that answers in the same shape (`/v1`): a refusal, a
+                # legacy `function_call` and the reasoning a server adds have
+                # no field of their own here.
+                "openai_message": message,
+                "openai_logprobs": choice0.get("logprobs"),
             },
             cost_override_usd=override,
             cost_is_estimate=estimate,
         )
+
+    # --- streaming ----------------------------------------------------------
+    async def _chat_stream(
+        self, payload: dict[str, Any], sink: stream.Sink
+    ) -> dict[str, Any]:
+        """POST /chat/completions as a stream: hand every chunk to `sink` as it
+        arrives and return the whole answer, shaped like a non-streamed body.
+
+        A failure before the first chunk is an ordinary one, and a fallback
+        policy may answer it with another model. After the first chunk the
+        caller already holds half an answer, so the failure is
+        `stream_interrupted`, which no policy retries: a second model would
+        start its own answer in the middle of the first one's.
+        """
+        body = dict(payload)
+        body["stream"] = True
+        # Without this an OpenAI-shaped server sends no usage in a stream.
+        body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
+        response = await self._request_with_retry(
+            "POST", "/chat/completions", json=body, stream=True
+        )
+        folded = _StreamedChat()
+        relayed = False
+        try:
+            if "json" in response.headers.get("content-type", ""):
+                # The server ignored `stream` and answered whole. Anything
+                # else is read as events: not every server names the type.
+                await response.aread()
+                return self._parsed(response)
+            closed = False
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                raw = line[5:].strip()
+                if raw == "[DONE]":
+                    closed = True
+                    break
+                try:
+                    chunk = json.loads(raw) if raw else None
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                error = chunk.get("error")
+                if isinstance(error, dict) and not chunk.get("choices"):
+                    raise self._stream_error(error, relayed)
+                folded.add(chunk)
+                sink(chunk)
+                relayed = True
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            if relayed:
+                raise StreamInterrupted(
+                    f"{self.display_name} stopped in the middle of the answer: "
+                    f"{type(exc).__name__}"
+                ) from exc
+            if isinstance(exc, httpx.TimeoutException):
+                raise ProviderTimeout("Provider did not answer within the read timeout") from exc
+            raise ProviderUnavailable("Could not reach upstream provider") from exc
+        finally:
+            await response.aclose()
+        if relayed and not closed and folded.finish is None:
+            # The connection ended politely and the answer did not: no reason
+            # it stopped and no closing line. Half an answer, as above.
+            raise StreamInterrupted(
+                f"{self.display_name} closed the stream before the answer ended"
+            )
+        return folded.body()
+
+    def _stream_error(self, error: dict[str, Any], relayed: bool) -> ProviderError:
+        """An `error` object a gateway sent inside the stream."""
+        message = str(error.get("message") or f"{self.display_name} error")
+        if relayed:
+            return StreamInterrupted(
+                f"{self.display_name} stopped in the middle of the answer: {message}"
+            )
+        code = error.get("code")
+        if code in (429, 500, 502, 503, 504):
+            return ProviderUnavailable(f"{self.display_name} temporarily unavailable: {message}")
+        return provider_error_for(message, provider_status=code if isinstance(code, int) else None)
+
+    @staticmethod
+    def _estimated_usage(
+        payload: dict[str, Any], text: str, tool_calls: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Tokens by length, for a run the server did not meter.
+
+        Three characters a token: the usual four is right for English and
+        about half the truth for Cyrillic, and a guess that feeds a limit
+        should err upwards. Everything the model was sent is counted, the
+        tool definitions and earlier tool calls with it. A picture is counted
+        as a flat thousand, since its length in characters says nothing.
+        """
+        pictures = 0
+
+        def length(value: Any) -> int:
+            nonlocal pictures
+            if isinstance(value, str):
+                if value.startswith("data:"):
+                    pictures += 1
+                    return 0
+                return len(value)
+            if isinstance(value, dict):
+                return sum(length(v) for v in value.values())
+            if isinstance(value, list):
+                return sum(length(v) for v in value)
+            return 0
+
+        asked = length(payload.get("messages")) + length(payload.get("tools"))
+        answered = len(text) + length(tool_calls)
+        prompt = max(1, -(-asked // 3)) + 1000 * pictures
+        completion = max(1, -(-answered // 3))
+        return {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+            "estimated_by_router": True,
+        }
 
     @staticmethod
     def _build_messages(request: RouterRequest) -> list[dict[str, Any]]:

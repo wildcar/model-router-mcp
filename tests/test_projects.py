@@ -82,9 +82,23 @@ def _model(model_id: str, price: float, provider: str = "vendor") -> RegistryMod
 LADDER = [("flash", 1e-7), ("mid", 2e-7), ("pro", 4e-7), ("max", 8e-7)]
 
 
+_OPENED: list[Database] = []
+
+
+@pytest.fixture(autouse=True)
+async def _closing_what_a_test_opened():
+    """`_router` opens a database per test. One left to the garbage collector
+    is stopped on whichever loop is current at that moment, often a closed
+    one, and the suite then reports a thread that died in an unrelated test."""
+    yield
+    while _OPENED:
+        await _OPENED.pop().close()
+
+
 async def _router(tmp_path, adapters: dict[str, ScriptedAdapter], models: list[RegistryModel]):
     db = Database(str(tmp_path / "p.db"))
     await db.init()
+    _OPENED.append(db)
     for provider in adapters:
         await db.upsert_service_provider(provider, provider, provider, None, enabled=True)
     for model in models:

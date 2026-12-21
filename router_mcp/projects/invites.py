@@ -768,6 +768,8 @@ def connect_words(base: str) -> dict[str, str]:
     return {
         "mcp": f"{base}/mcp",
         "rest": f"{base}/api/v1",
+        # The base URL for a client written for OpenAI; the token is its key.
+        "openai": f"{base}/v1",
         "header": "Authorization: Bearer <token>",
         "first_call": "the MCP tool get_project, or GET /api/v1/project",
     }

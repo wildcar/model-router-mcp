@@ -143,6 +143,45 @@ class FallbackPolicy:
         return cls(policy=policy, max_steps=max(0, min(max_steps, 5)), scope=scope)
 
 
+_PLAIN_ROLES = {"system": "system", "developer": "system", "user": "user", "assistant": "assistant"}
+
+
+def plain_text_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """An OpenAI-shaped history as `{role, content: str}` turns, or None when
+    it holds what a string cannot carry: a picture, a function call, a tool's
+    result.
+
+    Adapters written before `/v1` read `content` as a string and skip a turn
+    whose content is anything else. Several client libraries send plain text
+    as a one-element list of parts, so without this a whole turn would vanish
+    on the way to such an adapter, without a word.
+    """
+    plain: list[dict[str, Any]] = []
+    for message in messages:
+        role = _PLAIN_ROLES.get(str(message.get("role")))
+        if role is None or message.get("tool_calls") or message.get("function_call"):
+            return None
+        content = message.get("content")
+        if content is None:
+            content = ""
+        elif isinstance(content, list):
+            texts: list[str] = []
+            for part in content:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "text"
+                    and isinstance(part.get("text"), str)
+                ):
+                    texts.append(part["text"])
+                else:
+                    return None
+            content = "\n".join(texts)
+        elif not isinstance(content, str):
+            return None
+        plain.append({"role": role, "content": content})
+    return plain
+
+
 @dataclass(slots=True)
 class RouterRequest:
     task: Task
@@ -177,6 +216,19 @@ class RouterRequest:
     # the caller the gate resolved, never by an entry point and never from the
     # request body: it is what the log row is booked to.
     project_id: str | None = None
+    # Names in `params` that change what the answer *is* (`tools`,
+    # `response_format`). A model that would drop one of them is refused
+    # before it is called, instead of answering in prose a caller that is
+    # waiting for a function call (ADR-0013). Everything else in `params`
+    # keeps the old rule: dropped, and named in `ignored_params`.
+    required_params: tuple[str, ...] = ()
+    # `messages` is a conversation in OpenAI's own shape and has to be read as
+    # one: content may be a list of parts, a turn may be a function call or a
+    # tool's result. Set by the `/v1` door. An adapter that speaks the shape
+    # gets the list as sent; any other gets it as plain text
+    # (`plain_text_messages`), and a history plain text cannot carry is
+    # refused for it before the call (ADR-0013).
+    openai_messages: bool = False
 
     @property
     def modality(self) -> Modality:
@@ -198,6 +250,10 @@ class RouterResponse:
     model_id: str  # model actually used
     usage: Usage
     text: str | None = None
+    # Function calls the model asked for, in the OpenAI shape
+    # (`{id, type, function: {name, arguments}}`). An answer may be these and
+    # no text at all, which is not an empty response (ADR-0013).
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     raw_meta: dict[str, Any] = field(default_factory=dict)
     # Optional provider-reported cost (e.g. claude CLI total_cost_usd); when set

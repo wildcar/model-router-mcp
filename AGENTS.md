@@ -6,7 +6,8 @@ Primary entrypoint for any agent (Claude, Codex, DeepSeek, etc.) working in this
 
 model-router-mcp — an MCP server (Streamable HTTP) that routes requests to AI
 models across providers and modalities, with a model registry, per-external-user
-request/response logging, cost accounting, and a web test+admin console.
+request/response logging, cost accounting, and a web test+admin console. The
+same router answers a REST API (`/api/v1`) and an OpenAI-compatible one (`/v1`).
 
 ## Environment
 
@@ -105,7 +106,8 @@ Python 3.11+ · FastMCP (Streamable HTTP) · FastAPI + uvicorn · httpx · pydan
 router_mcp/
   app.py / main.py / bootstrap.py / runtime.py   server wiring + core handle
   config.py / logging_config.py                  settings, logging
-  domain/      pure types: modality, messages (RouterRequest/Response/Usage), errors
+  domain/      pure types: modality, messages (RouterRequest/Response/Usage), errors,
+               progress and stream (ContextVar channels out of an adapter)
   adapters/    ProviderAdapter ABC + RetryClientMixin + _subprocess (CLI helper);
                openrouter, deepseek, claude_api, codex_image, deepgram, elevenlabs,
                codex_cli, claude_cli
@@ -116,7 +118,8 @@ router_mcp/
   blobs/       on-disk blob store (binary payloads)
   mcp_server/  FastMCP tools (list_models, chat, decide, generate_image, edit_image,
                transcribe, synthesize_speech, run_cli, get_usage) + serialize
-  web/         JSON API (/api/*), Jinja2 pages (/, /registry, /logs), static, /blobs
+  web/         JSON API (/api/*), OpenAI-compatible API (/v1/*, ADR-0013),
+               Jinja2 pages (/, /registry, /logs), static, /blobs
 ```
 
 ## Code Style

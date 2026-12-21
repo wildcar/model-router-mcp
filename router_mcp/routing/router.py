@@ -16,7 +16,7 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -33,10 +33,12 @@ from router_mcp.adapters.base import (
     ignored_params,
     start_http_trace,
     take_http_trace,
+    unhonoured_params,
 )
 from router_mcp.blobs.store import BlobStore
 from router_mcp.domain.caller import Caller, current_caller
 from router_mcp.domain.errors import (
+    BadRequest,
     LimitExceeded,
     ModelNotAllowed,
     OutsidePerimeter,
@@ -47,13 +49,16 @@ from router_mcp.domain.errors import (
     ProviderTimeout,
     ProviderUnavailable,
     RouterError,
+    StreamInterrupted,
     UnknownModel,
+    UnsupportedParameter,
 )
 from router_mcp.domain.messages import (
     Attachment,
     FallbackPolicy,
     RouterRequest,
     RouterResponse,
+    plain_text_messages,
 )
 from router_mcp.domain import progress
 from router_mcp.domain.modality import Modality
@@ -152,6 +157,94 @@ def _finish_reason(response: RouterResponse) -> str | None:
 # What a project may call: its (service provider, model id) pairs. None is the
 # whole registry — the console, and code that runs inside this process.
 Grant = frozenset[tuple[str, str]] | None
+
+
+def _answer_text(response: RouterResponse) -> str | None:
+    """What the journal shows as the answer. A model that answered with
+    function calls and no text said something, and the row must not read as
+    an empty one: the calls are stored as their JSON."""
+    text = response.text or ""
+    if not text and response.tool_calls:
+        text = json.dumps(response.tool_calls, ensure_ascii=False)
+    return text[:_TEXT_TRUNCATE] or None
+
+
+# What one request may leave in its log row of `messages` and of `params`,
+# in characters, on top of the cut text. A row is read back on every inspector
+# open, and binary payloads do not go into SQLite at all.
+_MESSAGES_BUDGET = 60_000
+_PARAMS_BUDGET = 20_000
+_BLOB_HEAD = 64
+_MAX_ITEMS = 100
+_MAX_DEPTH = 8
+
+
+class _Snapshot:
+    """Copies a JSON value for the log row, bounded by size.
+
+    The rule is about size and never about field names: a picture arrives as
+    `image_url`, `video_url`, `input_audio`, a key some server made up, or as
+    the arguments of a tool call, and a list of names would always be one
+    short. A `data:` address is named with its length. Any other long string
+    is cut, to a few characters when it has no spaces (an encoded file under
+    another name). Lists are cut at a count, and the whole copy at a budget.
+    """
+
+    SPENT = "[not stored: this request's share of the row is spent]"
+
+    def __init__(self, budget: int) -> None:
+        self.left = budget
+
+    def text(self, value: str, keep: int = _TEXT_TRUNCATE) -> str:
+        if value.startswith("data:") and len(value) > _BLOB_HEAD:
+            head = value.split(",", 1)[0][:_BLOB_HEAD]
+            value = f"{head},… [{len(value)} characters, not stored]"
+        elif len(value) > keep:
+            if not any(char.isspace() for char in value[:400]):
+                keep = _BLOB_HEAD
+            value = f"{value[:keep]}… [{len(value)} characters, cut]"
+        if len(value) > self.left:
+            self.left = 0
+            return self.SPENT
+        self.left -= len(value)
+        return value
+
+    def copy(self, value: Any, depth: int = 0) -> Any:
+        if isinstance(value, str):
+            return self.text(value)
+        if depth >= _MAX_DEPTH and isinstance(value, (dict, list)):
+            return "[nested too deep, not stored]"
+        if isinstance(value, dict):
+            items = list(value.items())
+            out = {str(k)[:200]: self.copy(v, depth + 1) for k, v in items[:_MAX_ITEMS]}
+            if len(items) > _MAX_ITEMS:
+                out["…"] = f"[{len(items) - _MAX_ITEMS} more keys, not stored]"
+            return out
+        if isinstance(value, list):
+            out_list = [self.copy(v, depth + 1) for v in value[:_MAX_ITEMS]]
+            if len(value) > _MAX_ITEMS:
+                out_list.append(f"[{len(value) - _MAX_ITEMS} more items, not stored]")
+            return out_list
+        return value
+
+    def message(self, message: dict[str, Any]) -> dict[str, Any]:
+        """One chat turn. A string `content` keeps the cut and the flag the
+        console has always read; everything else goes through `copy`."""
+        item: dict[str, Any] = {}
+        for key, value in list(message.items())[:_MAX_ITEMS]:
+            if key == "content" and isinstance(value, str) and not value.startswith("data:"):
+                cut = len(value) > _TEXT_TRUNCATE
+                kept = value[:_TEXT_TRUNCATE]
+                if len(kept) > self.left:
+                    kept, self.left = self.SPENT, 0
+                else:
+                    self.left -= len(kept)
+                item[key] = kept
+                if cut:
+                    item["content_truncated"] = True
+            else:
+                item[str(key)[:200]] = self.copy(value, 1)
+        return item
 
 
 def _granted(model: RegistryModel, grant: Grant) -> bool:
@@ -322,7 +415,9 @@ class ModelRouter:
         first_reason: str | None = None
 
         if request.model_id:
-            model, allowed = await self._pinned(request.model_id, grant, fence)
+            model, allowed = await self._pinned(
+                request.model_id, grant, fence, request.provider_hint
+            )
             if not allowed:
                 # Before the fallback policy is even looked at: a model the
                 # project was not given is not a dead model to step around.
@@ -351,8 +446,11 @@ class ModelRouter:
                 # substituting would silently answer a different question. This is
                 # the check that refuses to edit an image with a model that can
                 # only draw one (ADR-0006).
-                raise RouterError(
-                    f"Model {model.model_id!r} does not support task {request.task.value}"
+                raise BadRequest(
+                    f"Model {model.model_id!r} does not support task {request.task.value}",
+                    provider=model.service_provider_id,
+                    model_id=model.model_id,
+                    hint={"kind": "task_mismatch", "param": "model"},
                 )
             problem = self._problem_with(model, request.model_id, enabled)
             if problem is None:
@@ -437,7 +535,79 @@ class ModelRouter:
                 f"{first_reason} and no substitute matched policy "
                 f"{(request.fallback or FallbackPolicy()).policy!r}"
             )
+        if request.required_params or request.openai_messages:
+            attempts = self._honouring(request, attempts)
         return attempts
+
+    @staticmethod
+    def _honouring(request: RouterRequest, attempts: list[Attempt]) -> list[Attempt]:
+        """The attempts that can take the request as it is (ADR-0013): their
+        adapter sends every parameter the request cannot do without (`tools`,
+        `response_format`), and reads the conversation it was given.
+
+        The model the caller addressed is refused by name. A substitute that
+        would drop a parameter or a turn is not a substitute and leaves the
+        ladder without a word: answering a function-calling request in prose
+        is a different answer, not a fallback.
+        """
+        plain = (
+            request.openai_messages
+            and plain_text_messages(request.messages or []) is not None
+        )
+        kept: list[Attempt] = []
+        refused: tuple[Attempt, list[str]] | None = None
+        for attempt in attempts:
+            missing = unhonoured_params(
+                attempt.adapter, request.task, request.required_params, attempt.model
+            )
+            if request.openai_messages and not attempt.adapter.OPENAI_MESSAGES and not plain:
+                missing.append("messages")
+            if not missing:
+                kept.append(attempt)
+            elif refused is None:
+                refused = (attempt, missing)
+        first = attempts[0]
+        if kept and kept[0] is first:
+            return kept
+        if kept and first.reason is not None:
+            # The first attempt was already a substitute; the next one stands
+            # in for the same model, for the same reason.
+            kept[0].reason = kept[0].reason or first.reason
+            return kept
+        assert refused is not None
+        attempt, missing = refused
+        where = (
+            f"Model {attempt.model.model_id!r} on provider "
+            f"{attempt.model.service_provider_id!r}"
+        )
+        if missing == ["messages"]:
+            what = (
+                f"{where} takes a conversation as plain text; this one has pictures, "
+                "function calls or tool results in it"
+            )
+        else:
+            names = ", ".join(f"`{name}`" for name in missing if name != "messages")
+            what = (
+                f"{where} is not sent {names} by this router, and the request "
+                "cannot be answered without it"
+            )
+        raise UnsupportedParameter(
+            f"{what}; pick a model on an OpenAI-compatible connection",
+            provider=attempt.model.service_provider_id,
+            model_id=attempt.model.model_id,
+            hint={"kind": "unsupported_parameter", "params": missing, "param": missing[0]},
+        )
+
+    @staticmethod
+    def _as_read_by(adapter: ProviderAdapter, request: RouterRequest) -> RouterRequest:
+        """The request in the form this adapter reads. A conversation in
+        OpenAI's shape goes to an adapter that does not speak it as plain
+        text; the plan has already refused the ones plain text cannot carry.
+        The request itself is not touched: the next attempt may speak it."""
+        if not request.openai_messages or adapter.OPENAI_MESSAGES:
+            return request
+        plain = plain_text_messages(request.messages or [])
+        return request if plain is None else replace(request, messages=plain)
 
     # --- the grant ----------------------------------------------------------
     async def grant(self, caller: Caller | None = None) -> Grant:
@@ -539,7 +709,11 @@ class ModelRouter:
         )
 
     async def _pinned(
-        self, model_id: str, grant: Grant, fence: Fence = NO_FENCE
+        self,
+        model_id: str,
+        grant: Grant,
+        fence: Fence = NO_FENCE,
+        provider: str | None = None,
     ) -> tuple[RegistryModel | None, bool]:
         """The row a pinned id means for this caller, and whether it may be used.
 
@@ -550,7 +724,16 @@ class ModelRouter:
         perimeter-only project gets the inside row. A row returned from here
         may still be outside — then no inside one exists, and the caller of
         this method refuses it as `outside_perimeter`.
+
+        A caller that names the provider as well means that pair, and gets it
+        when it may use it: this is how one model served by two connections is
+        told apart (`provider/model` on `/v1`, ADR-0013). A pair it may not
+        use falls through to the rules above, as if no provider were named.
         """
+        if provider:
+            named = await self._db.get_registry_model(provider, model_id)
+            if named is not None and _usable(named, grant, fence):
+                return named, True
         model = await self._db.get_registry_model_by_id(model_id, active_only=False)
         if grant is None:
             if model is None or _inside(model, fence):
@@ -910,7 +1093,9 @@ class ModelRouter:
         requested: RegistryModel | None = None
         problem: _Problem | None = None
         if request.model_id:
-            requested, allowed = await self._pinned(request.model_id, grant, fence)
+            requested, allowed = await self._pinned(
+                request.model_id, grant, fence, request.provider_hint
+            )
             if not allowed:
                 problem = _Problem(
                     f"модель {request.model_id!r} не выдана проекту",
@@ -1135,11 +1320,11 @@ class ModelRouter:
         started_at = datetime.now(timezone.utc)
         # Persist large request payloads up-front so they survive failures.
         request_ref = self._persist_request_attachment(request)
-        request_text = self._truncate_request_text(request)
         # Built once and written by every path out of here, including the ones
         # that fail: an entry that says nothing about the request is exactly the
         # entry an operator opens after a failure.
         request_json = self._request_snapshot(request, request_ref)
+        request_text = self._truncate_request_text(request, request_json)
         steps = steps_out if steps_out is not None else []
         dropped = 0
 
@@ -1292,7 +1477,9 @@ class ModelRouter:
             )
             start_http_trace()
             try:
-                response = await attempt.adapter.generate(request, model)
+                response = await attempt.adapter.generate(
+                    self._as_read_by(attempt.adapter, request), model
+                )
                 http_trace = take_http_trace()
                 used_adapter = attempt.adapter
                 steps[attempt_step_index].update(status="ok", retries=http_trace)
@@ -1379,6 +1566,11 @@ class ModelRouter:
             provider_factor=provider_row.cost_factor if provider_row is not None else None,
         )
         rate = await self._fx.rate_on((started_at or datetime.now(timezone.utc)).date())
+        if (response.usage.raw or {}).get("estimated_by_router") and cost.cost_source == "computed":
+            # The tokens were counted by length, because the server sent no
+            # usage. The sum is booked, against a limit as well, and labelled
+            # so nobody reconciles an invoice with it.
+            cost.cost_source = "estimated"
         settle(cost, rate.usd_rub if rate else None, rate.date if rate else None)
         step(
             "cost", "cost computed", cost_usd=cost.cost_usd, cost_source=cost.cost_source,
@@ -1405,7 +1597,7 @@ class ModelRouter:
             request_text=request_text,
             request_ref=request_ref,
             request_json=request_json,
-            response_text=(response.text or "")[:_TEXT_TRUNCATE] or None,
+            response_text=_answer_text(response),
             response_ref=response_ref,
             prompt_tokens=response.usage.prompt_tokens,
             completion_tokens=response.usage.completion_tokens,
@@ -1535,13 +1727,11 @@ class ModelRouter:
         dropped_messages = 0
         if request.messages:
             messages = []
+            kept = _Snapshot(_MESSAGES_BUDGET)
             for message in request.messages[:_MAX_MESSAGES]:
-                item = dict(message)
-                content = item.get("content")
-                if isinstance(content, str) and len(content) > _TEXT_TRUNCATE:
-                    item["content"] = content[:_TEXT_TRUNCATE]
-                    item["content_truncated"] = True
-                messages.append(item)
+                messages.append(
+                    kept.message(message) if isinstance(message, dict) else kept.copy(message)
+                )
             dropped_messages = len(request.messages) - len(messages)
 
         fallback = request.fallback
@@ -1558,7 +1748,7 @@ class ModelRouter:
             "text_truncated": bool(text and len(text) > _TEXT_TRUNCATE),
             "messages": messages,
             "dropped_messages": dropped_messages,
-            "params": dict(request.params or {}),
+            "params": _Snapshot(_PARAMS_BUDGET).copy(dict(request.params or {})),
             "fallback": (
                 {
                     "policy": fallback.policy,
@@ -1598,11 +1788,20 @@ class ModelRouter:
         }
 
     @staticmethod
-    def _truncate_request_text(request: RouterRequest) -> str | None:
+    def _truncate_request_text(
+        request: RouterRequest, snapshot: dict[str, Any] | None = None
+    ) -> str | None:
+        """The row's one-line view of what was asked. A history is taken from
+        the snapshot, which has already named its pictures instead of holding
+        them: the first characters of the raw list may be a file."""
         if request.text is not None:
             return request.text[:_TEXT_TRUNCATE]
         if request.messages:
-            return json.dumps(request.messages, ensure_ascii=False)[:_TEXT_TRUNCATE]
+            messages = (snapshot or {}).get("messages")
+            if messages is None:
+                kept = _Snapshot(_MESSAGES_BUDGET)
+                messages = [kept.copy(m) for m in request.messages[:_MAX_MESSAGES]]
+            return json.dumps(messages, ensure_ascii=False)[:_TEXT_TRUNCATE]
         return None
 
     async def _log_error(
@@ -1625,7 +1824,11 @@ class ModelRouter:
         trace = http_trace or []
         # A read timeout means the provider most likely ran — and billed — the
         # request; recording zero would understate the bill with confidence.
-        cost_source = "cost_unknown" if isinstance(exc, ProviderTimeout) else "computed"
+        cost_source = (
+            "cost_unknown"
+            if isinstance(exc, (ProviderTimeout, StreamInterrupted))
+            else "computed"
+        )
         rec = RequestLogRecord(
             external_user_id=request.external_user_id,
             modality=request.modality.value,

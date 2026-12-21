@@ -293,6 +293,7 @@ async def invite_token(request: Request, code: str) -> JSONResponse:
             "connect": {
                 "mcp": f"{base}/mcp",
                 "rest": f"{base}/api/v1",
+                "openai": f"{base}/v1",
                 "header": f"Authorization: Bearer {claimed['token']}",
                 "first_call": "the MCP tool get_project, or GET /api/v1/project",
             },

@@ -233,8 +233,26 @@ def ignored_params(
     supported = adapter.SUPPORTED_PARAMS.get(task)
     if supported is None:
         return []
-    allowed = merge_params(supported, model)
+    allowed = merge_params(supported + adapter.PASSTHROUGH_PARAMS.get(task, ()), model)
     return sorted(key for key in params if key not in allowed)
+
+
+def unhonoured_params(
+    adapter: "ProviderAdapter",
+    task: Task,
+    names: tuple[str, ...],
+    model: RegistryModel | None = None,
+) -> list[str]:
+    """Which of `names` this adapter would not send for this row.
+
+    The strict twin of `ignored_params`, for the parameters a request cannot
+    do without (`RouterRequest.required_params`). An adapter that declares
+    nothing for the task honours nothing here: silence is right for a warning
+    and wrong for a promise.
+    """
+    declared = (adapter.SUPPORTED_PARAMS or {}).get(task) or ()
+    allowed = merge_params(declared + adapter.PASSTHROUGH_PARAMS.get(task, ()), model)
+    return [name for name in names if name not in allowed]
 
 
 class ProviderAdapter(abc.ABC):
@@ -259,6 +277,19 @@ class ProviderAdapter(abc.ABC):
     # `size` and `quality` belong to generating an image, `strength` and `mask`
     # to editing one, and both are billed the same way.
     SUPPORTED_PARAMS: dict[Task, tuple[str, ...]] | None = None
+
+    # Names the adapter forwards exactly as the caller sent them and the
+    # console does not draw as a field: `tools`, `response_format`, `stop` and
+    # the rest of the OpenAI chat schema (ADR-0013). They are structured values
+    # a program sends, not knobs an operator types into «Прогон», which is why
+    # they are not in `SUPPORTED_PARAMS`: everything there becomes a form field.
+    PASSTHROUGH_PARAMS: dict[Task, tuple[str, ...]] = {}
+
+    # Whether `generate` reads `request.messages` in OpenAI's shape as it is:
+    # content as a list of parts, `tool_calls` on an assistant turn, a `tool`
+    # turn. An adapter that does not is handed such a history as plain text by
+    # the router, or not at all (`RouterRequest.openai_messages`, ADR-0013).
+    OPENAI_MESSAGES: bool = False
 
     # Parameters through which a caller names the model that will actually
     # run, past the registry row it addressed (`claude --model …`). A project's
@@ -348,19 +379,37 @@ class RetryClientMixin:
     _retries: int
 
     async def _request_with_retry(
-        self, method: str, url: str, *, retries: int | None = None, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        *,
+        retries: int | None = None,
+        stream: bool = False,
+        **kwargs: Any,
     ) -> httpx.Response:
         """`retries=0` opts out of the 5xx retry for a non-idempotent call.
 
         Retrying a POST that *creates* something bills for a second one nobody
         will collect. `retries` is not an httpx keyword, so `**kwargs` stays clean.
+
+        `stream=True` hands back a 2xx response with its body unread, for the
+        caller to iterate and close. A refusal is read whole here either way,
+        so the status handling below is one code path for both.
         """
         attempts = (self._retries if retries is None else retries) + 1
         started = time.monotonic()
         for attempt in range(1, attempts + 1):
             at_ms = int((time.monotonic() - started) * 1000)
             try:
-                response = await self._client.request(method, url, **kwargs)
+                if stream:
+                    response = await self._client.send(
+                        self._client.build_request(method, url, **kwargs), stream=True
+                    )
+                    if response.status_code >= 400:
+                        # Reading to the end also closes the connection.
+                        await response.aread()
+                else:
+                    response = await self._client.request(method, url, **kwargs)
                 status = response.status_code
                 if status in (401, 403):
                     _record_try(at_ms=at_ms, status=status)

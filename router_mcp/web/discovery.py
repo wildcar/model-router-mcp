@@ -44,13 +44,14 @@ def public_base(request: Request) -> str:
 def llms_txt(base: str) -> str:
     return f"""# Model Router
 
-> An MCP server (Streamable HTTP) and a REST API that route requests to AI models: chat, images, speech. Every call needs a project token; this page is the only thing readable without one.
+> An MCP server (Streamable HTTP), a REST API and an OpenAI-compatible API that route requests to AI models: chat, images, speech. Every call needs a project token; this page is the only thing readable without one.
 
 ## Connect
 
 - MCP endpoint: `{base}/mcp` (Streamable HTTP)
 - REST API: `{base}/api/v1`
-- Authorization: the header `Authorization: Bearer <project token>` on every request, on both. A token is static and looks like `mrp_…`.
+- OpenAI-compatible API: `{base}/v1` as the base URL and the project token as the API key, in any client written for OpenAI. It answers `GET /models` and `POST /chat/completions`, with `stream`, `tools` and `response_format`.
+- Authorization: the header `Authorization: Bearer <project token>` on every request, on all three. A token is static and looks like `mrp_…`.
 - There is no OAuth and no client registration: `{base}/.well-known/*` answers 404. Put the header into the client's configuration.
 
 A client configuration, in the form most MCP clients read:
@@ -78,7 +79,7 @@ If you are an agent and were handed such a link, read `{base}/api/v1/invite/<cod
 ## With a token
 
 - The MCP tool `get_project`, or `GET {base}/api/v1/project`: the project and the models granted to it. Make this the first call.
-- `tools/list` names the tools; `list_models` lists what the project may call.
+- `tools/list` names the tools; `list_models` lists what the project may call. On the OpenAI-compatible API the same list is `GET {base}/v1/models`, and a name from it is what goes into `model`.
 - Errors are JSON: `{{"error": {{"code", "message", "retriable", "hint"}}}}`. A 401 with the code `unauthenticated` means no token, an unknown one or a revoked one; retrying with the same header cannot succeed.
 
 ## Without a token

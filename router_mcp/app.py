@@ -46,8 +46,9 @@ from router_mcp.web.auth import (
 from router_mcp.web.brake import Brake
 from router_mcp.web.discovery import discovery_router
 from router_mcp.web.invites import invite_admin_router, invite_router, mask_code
+from router_mcp.web.openai_api import openai_router
 from router_mcp.web.pages import pages_router
-from router_mcp.web.views import error_response
+from router_mcp.web.views import error_response, is_openai_path
 
 logger = logging.getLogger(__name__)
 
@@ -121,9 +122,9 @@ def _bearer_token(scope) -> str | None:
 class GateMiddleware:
     """The one way in (ADR-0011): who is calling is settled here, once.
 
-    - `/mcp` takes a project token and nothing else. Not a console session and
-      not an installation with no console login either: MCP is how programs
-      call, and a program is always a project.
+    - `/mcp` and `/v1` take a project token and nothing else. Not a console
+      session and not an installation with no console login either: these are
+      how programs call, and a program is always a project.
     - `/api/*` and `/blobs/*` take a project token, or the console's session.
       With a session (or with no console login configured at all — local
       development) the caller is the operator, booked to the built-in project
@@ -172,7 +173,8 @@ class GateMiddleware:
             await self.app(scope, receive, send)
             return
 
-        is_mcp = path == "/mcp" or path.startswith("/mcp/")
+        # The two doors only a program uses: MCP and the OpenAI-shaped API.
+        is_mcp = path == "/mcp" or path.startswith("/mcp/") or is_openai_path(path)
         is_api = path.startswith(_API_PREFIXES)
         token = _bearer_token(scope) if (is_mcp or is_api) else None
         if token is not None:
@@ -247,7 +249,8 @@ class GateMiddleware:
     @staticmethod
     async def _refuse(scope, receive, send, exc: RouterError) -> None:
         await _drain_request_body(receive)
-        response = error_response(exc)
+        # A client of `/v1` parses OpenAI's error shape, a refusal included.
+        response = error_response(exc, openai=is_openai_path(scope.get("path", "")))
         await response(scope, receive, send)
 
 
@@ -429,7 +432,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
             # An invitation's code is in its address and must not reach the log.
             request.method, mask_code(request.url.path), exc.code, exc,
         )
-        return error_response(exc)
+        return error_response(exc, openai=is_openai_path(request.url.path))
 
     @app.get("/health")
     async def health() -> dict:
@@ -451,6 +454,8 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router, prefix="/api", include_in_schema=False)
     app.include_router(invite_admin_router, prefix="/api/v1")
     app.include_router(invite_router)
+    # The OpenAI-shaped door (ADR-0013): the same router behind other names.
+    app.include_router(openai_router)
     app.include_router(blob_router)
     app.include_router(auth_router)
     app.include_router(discovery_router)

@@ -678,15 +678,65 @@ def error_envelope(exc: RouterError) -> dict[str, Any]:
 BEARER_CHALLENGE = 'Bearer realm="model-router"'
 
 
-def error_response(exc: RouterError) -> JSONResponse:
+# OpenAI's error classes by HTTP status, which is how its clients sort a
+# failure. The router's own `code` stays the thing to branch on.
+_OPENAI_ERROR_TYPES = {
+    400: "invalid_request_error",
+    401: "authentication_error",
+    402: "insufficient_quota",
+    403: "permission_error",
+    404: "not_found_error",
+    409: "conflict_error",
+    413: "invalid_request_error",
+    422: "invalid_request_error",
+    429: "rate_limit_error",
+}
+
+OPENAI_PATH_PREFIX = "/v1/"
+
+
+def is_openai_path(path: str) -> bool:
+    """Whether a path belongs to the OpenAI-shaped door."""
+    return path == "/v1" or path.startswith(OPENAI_PATH_PREFIX)
+
+
+def openai_error_envelope(exc: RouterError) -> dict[str, Any]:
+    """The same failure in the shape OpenAI's clients parse (ADR-0013).
+
+    `{"error": {message, type, param, code}}` with the router's fields kept
+    beside them: `code` is the router's stable code, `type` is OpenAI's class
+    for the status, and the class name the other doors put in `type` moves to
+    `router_type`.
+    """
+    error = error_envelope(exc)["error"]
+    hint = error.get("hint") or {}
+    return {
+        "error": {
+            **error,
+            "type": _OPENAI_ERROR_TYPES.get(exc.http_status, "api_error"),
+            "param": hint.get("param"),
+            "router_type": error["type"],
+        }
+    }
+
+
+def error_response(exc: RouterError, *, openai: bool = False) -> JSONResponse:
     """The HTTP answer of an error: the envelope, its status, and the challenge
-    when the status is 401."""
+    when the status is 401. `openai` picks the shape `/v1` answers in."""
     headers: dict[str, str] = {}
     if exc.http_status == 401:
         headers["WWW-Authenticate"] = BEARER_CHALLENGE
     if exc.http_status == 429 and exc.retry_after_s:
         # What a well-behaved client reads before the body.
         headers["Retry-After"] = str(max(1, round(exc.retry_after_s)))
+    if openai:
+        # OpenAI's clients retry every 409 and 5xx on their own. This header
+        # is theirs, and it lets the router's `retriable` decide instead: a
+        # retired model or a refused prompt fails the same way three times.
+        headers["x-should-retry"] = "true" if exc.retriable else "false"
+        return JSONResponse(
+            openai_error_envelope(exc), status_code=exc.http_status, headers=headers
+        )
     return JSONResponse(error_envelope(exc), status_code=exc.http_status, headers=headers or None)
 
 

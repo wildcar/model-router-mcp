@@ -191,6 +191,8 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
     # A market of four hundred ids, five of which were ever addressed from here.
     # Fetched on demand, stored on adoption or on a confirmed answer (ADR-0008).
     catalog_scope = "browse"
+    # `_build_messages` forwards the list as written, parts and tool turns included.
+    OPENAI_MESSAGES = True
     _CHAT_PARAMS = ("temperature", "max_tokens", "top_p", "reasoning")
     # What POST /images reads. Wire names as OpenRouter spells them; each path
     # builds its payload from its own tuple, so a chat knob sent to an images

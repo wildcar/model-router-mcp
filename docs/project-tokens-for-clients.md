@@ -17,7 +17,7 @@ not see the token. `AGENTS/SPEC.md` → «Invitations».
 
 1. **Each application is a project with its own token.** The token looks like
    `mrp_…`, is shown once, and is sent as `Authorization: Bearer <token>` on
-   every call — on `/mcp` and on `/api/v1/*` alike. The shared `AUTH_TOKEN`,
+   every call — on `/mcp`, on `/api/v1/*` and on `/v1/*` alike. The shared `AUTH_TOKEN`,
    HTTP Basic and "no credentials on loopback" all stop working.
 2. **A project may call only the models granted to it.** `list_models`,
    `GET /api/v1/models`, `/registry/models`, `/registry/tree` and
@@ -44,6 +44,56 @@ not see the token. `AGENTS/SPEC.md` → «Invitations».
    that cost money answer `limit_exceeded` until the next month, and models
    that are free (the ones served inside the installation) keep answering.
    The project's contact address gets a letter at 80 and at 100 per cent.
+
+## A client written for OpenAI (since 2026-12-21)
+
+An application that already calls the OpenAI API, or a gateway that copies it
+(BotHub, OpenRouter), needs no router-specific code. Change two settings:
+
+| Setting | Value |
+|---|---|
+| base URL | `https://<router>/v1` |
+| API key | the project token, `mrp_…` |
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="https://<router>/v1", api_key="mrp_…")
+client.models.list()                       # what the project may call
+client.chat.completions.create(
+    model="gpt-4.1-mini",                  # a name from the list
+    messages=[{"role": "user", "content": "ping"}],
+    stream=True,
+)
+```
+
+- **`model`** is a name from `GET /v1/models`: the registry's model id. An id
+  that two of your connections serve is listed as `provider/model`, once per
+  connection; pick the server by picking the name. Moving to another provider
+  or a local model is a change of this one string.
+- **Closing a stream early does not cancel the run.** The model writes its
+  answer to the end and the project is charged for all of it, as the provider
+  charges the router. Use `max_tokens` to bound an answer.
+- **Served:** `GET /v1/models`, `POST /v1/chat/completions` with `stream`,
+  `tools` / `tool_choice`, `response_format`, pictures in `messages`, and the
+  usual sampling parameters. Streaming and function calls are real on models
+  of an OpenAI-compatible connection. A model on a built-in adapter answers
+  text, and a request with `tools` to it is refused with
+  `unsupported_parameter` instead of being answered in prose. So is a history
+  with pictures or tool turns sent to a model that reads plain text.
+- **Not served:** embeddings, images, audio, the Responses API. They answer
+  404; keep calling `/api/v1` or MCP for images and speech.
+- **`user`** is your end-user key, the same thing as `external_user_id`.
+- **Errors** arrive as OpenAI's clients expect them
+  (`{"error": {message, type, code}}`), so the SDK raises its usual
+  exceptions: 401 `AuthenticationError`, 403 `PermissionDeniedError`, 402 for
+  a spent limit. `error.code` is the router's code from the table below, and
+  the router tells the SDK not to retry a refusal.
+- **Where a call went:** `x_router` in the answer (`log_id`, `provider`,
+  `model_id`, `cost_rub`, `fallback`) and the header `x-request-id:
+  mr-<log_id>`. Quote the number to the operator.
+
+Details: `AGENTS/SPEC.md` → «The OpenAI-compatible API (54)».
 
 ## Check your token first
 
@@ -75,6 +125,8 @@ live; that one arrives with a later wave.
 | `outside_perimeter` | 403 | the project is inside-only and pinned an external provider | do not retry |
 | `limit_exceeded` | 402 | the month's limit is spent and the model can cost money; `hint` has `limit_rub`, `spent_rub`, `period_end`, `resets_at` | do not retry until `resets_at` or until the operator raises the limit; a free model served inside the installation still answers |
 | `provider_busy` | 503 | a shared server had no free slot in time | retry after `retry_after_s` |
+| `unsupported_parameter` | 400 | `tools` or a JSON `response_format` sent to a model whose adapter cannot pass it on | pick a model on an OpenAI-compatible connection, or drop the parameter |
+| `stream_interrupted` | 502 | the provider stopped in the middle of a streamed answer | the text received so far is incomplete; ask again |
 
 None of these except `provider_busy` is an outage of the router. A client that
 pages someone on "router down" must tell them apart.
