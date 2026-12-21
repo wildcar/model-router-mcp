@@ -249,7 +249,8 @@ be replayed from the journal with its picture.
   application sends `X-Accel-Buffering: no`; it lacks the limit and gets the
   600 seconds of `location /`.
 - Accepted risk: a server that rejects `stream_options` would fail every
-  streamed request. Ollama accepts it; BotHub and vLLM are not checked.
+  streamed request. Ollama and BotHub accept it (BotHub checked on the second
+  installation, 2026-12-21); vLLM is not checked.
 
 Not done, in the order they are likely to be asked for:
 
