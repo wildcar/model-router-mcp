@@ -2064,7 +2064,9 @@ everything.
   code `too_many_requests` and `Retry-After: 1`, written in the template; the
   sign-in page and the invitation page get nginx's plain page. Invitation
   paths take a body of 64 KB. `/blobs/` has a counter of its own, `mr_files`
-  (50 r/s, burst 200): a page of previews must not use up what the API lives on. Elsewhere a body may be 50 MB whether or not the
+  (50 r/s, burst 200), and `mr_file_conns` (200) instead of the 40 connections:
+  over HTTP/2 a page of previews is 40 connections by itself, and before
+  2026-12-23 the console's own «Картинки» was answered 429. Elsewhere a body may be 50 MB whether or not the
   caller has access: nginx cannot tell a real token from a made-up one, so
   the limits are what bounds it. Addresses that share an origin share the
   numbers; they are meant to be raised if honest traffic meets a 429.
