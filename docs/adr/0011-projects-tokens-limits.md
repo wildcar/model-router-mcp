@@ -636,8 +636,36 @@ aside from it:
   `limit_exceeded` with HTTP 402 on a factored BotHub row and on one with no
   factor, while its local row went on answering, pinned or not; the project's
   token saw no factor and no currency of a connection.
-- **Not checked live:** the same log rows against the cabinet's statement (the
-  export is the owner's to make); whether the letters reached the mailbox.
+- **Not checked live:** whether the letters reached the mailbox. The log rows
+  were held against the statement on 2026-12-22, next section.
+
+### BotHub's statement, second reading (2026-12-22)
+
+The statement of 2026-11-26 to 2026-12-22 (33 lines) against the log, plus
+live requests that returned the debit itself:
+
+- **The booking is right.** Seven factored rows (24–30): 0.03158 RUB booked,
+  0.0316 RUB in the statement. Every line but one from the router matched an
+  answered log row by time, model and tokens, and no answered row was missing.
+  The other is row 50, `response_truncated`: debited (0.0019 RUB), logged with
+  no tokens and no cost.
+- **A cap is 216 RUB per million**, the corporate rate BotHub publishes; the
+  rounding in the statement allows 215.96 to 216.02. The site's price list
+  filtered to private clients on ELITE is lower by about 1.38 times and does
+  not describe this account.
+- **What a multiplier is made of.** One base per upstream dollar, times a
+  discount of the model: deepseek-chat 1, deepseek-v4.1-flash 0.76, glm-5.3
+  0.75, gpt-4.1-mini 0.4. The 0.76 is the site's «-24%», shown in the mode ECO
+  only. How the mode is chosen is not in the public documentation.
+- **It drifts.** The base went from 701 531 caps per dollar (11-26) to about
+  709 300 (12-22), and glm-5.3's discount changed around 12-01.
+- **`usage.cost` is not guaranteed.** glm-5.3 carried it until 12-01 and not
+  from 12-21, so a factor has nothing to multiply; the row has token prices in
+  roubles instead (160.82 and 505.4 per million; no cache rate measured).
+- **The debit is in the answer when asked for.** `"bothub": {"include_usage":
+  true}` in the request body adds `usage.bothub.caps`, a whole number rounded
+  up, on every one of the four models, glm-5.3 included. Tried without
+  streaming only. Booking caps × 216 / 1e6 would replace factors; not built.
 
 ## Consequences
 
@@ -665,13 +693,12 @@ aside from it:
 
 ## Open questions
 
-1. **BotHub's factors beyond two models.** Measured: gpt-4.1-mini and
-   deepseek-chat, text only. Not known: what decides a model's multiplier
-   (the statement names the route — «Azure/OpenAI» for one, «OpenRouter» for
-   the other — and two models cannot tell a per-route rule from a per-model
-   one), whether image and audio requests follow `usage.cost` at all, and how
-   the caps-to-rouble rate moves with the account's status. Each granted model
-   gets its factor from a statement line before it is relied on for a limit.
+1. **BotHub's factors beyond four text models.** Measured: gpt-4.1-mini,
+   deepseek-chat, deepseek-v4.1-flash, glm-5.3 («BotHub's statement, second
+   reading»). Not known: whether image and audio requests follow `usage.cost`
+   at all, and whether it doubles in DeepSeek's peak hours («в пик ×2» on the
+   site). Each granted model gets its factor from a statement line, or from
+   `usage.bothub.caps`, before it is relied on for a limit.
 2. **vLLM's per-request `priority` field** was not found on the documentation
    pages read; `--scheduling-policy priority` was. The local servers are
    vLLM (owner's documentation for one, the second expected to match); the
