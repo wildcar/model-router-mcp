@@ -664,8 +664,15 @@ live requests that returned the debit itself:
   roubles instead (160.82 and 505.4 per million; no cache rate measured).
 - **The debit is in the answer when asked for.** `"bothub": {"include_usage":
   true}` in the request body adds `usage.bothub.caps`, a whole number rounded
-  up, on every one of the four models, glm-5.3 included. Tried without
-  streaming only. Booking caps × 216 / 1e6 would replace factors; not built.
+  up, on every one of the four models, glm-5.3 included, in a stream as well.
+- **Decided (owner, 2026-12-22): book the debit from caps.** The connection
+  carries `caps_price`, the price of a million caps (216). With it the adapter
+  asks for the debit in every chat request and the run is booked as caps ×
+  price, ahead of factors and typed prices, which stay as the fallback for an
+  answer without caps. Off by default: the field is BotHub's own extension and
+  another server may refuse a key it does not know. Not covered: images, and a
+  run that fails after the gateway charged for it (`response_truncated`),
+  whose row still carries no cost.
 
 ## Consequences
 

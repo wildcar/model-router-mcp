@@ -1204,6 +1204,7 @@ class ModelRouter:
                 provider_factor=(
                     will_call_provider.cost_factor if will_call_provider else None
                 ),
+                names_debit=bool(will_call_provider and will_call_provider.caps_price),
             ),
             "plan": [
                 {
@@ -1222,6 +1223,7 @@ class ModelRouter:
         *,
         currency: str = "USD",
         provider_factor: float | None = None,
+        names_debit: bool = False,
     ) -> dict[str, Any]:
         """A price before the money is spent, in the provider's `currency`.
 
@@ -1229,7 +1231,7 @@ class ModelRouter:
         used and stated. For the modalities with no pricing method at all the
         answer is "неизвестна" — never a confident zero (§7.5).
         """
-        out = self._estimate_native(request, model, provider_factor)
+        out = self._estimate_native(request, model, provider_factor, names_debit)
         return out | {"currency": currency}
 
     def _estimate_native(
@@ -1237,9 +1239,16 @@ class ModelRouter:
         request: RouterRequest,
         model: RegistryModel | None,
         provider_factor: float | None,
+        names_debit: bool = False,
     ) -> dict[str, Any]:
         if model is None:
             return {"value": None, "source": "unpriced", "assumption": None}
+        if names_debit and not model.price_is_verified and request.modality is Modality.CHAT:
+            return {
+                "value": None,
+                "source": "provider",
+                "assumption": "считается после ответа: поставщик называет в нём своё списание",
+            }
         if model.cost_factor is not None or (
             provider_factor is not None and not model.price_is_verified
         ):
@@ -1572,6 +1581,8 @@ class ModelRouter:
             reported=_float_or_none(meta.get("provider_cost_usd")),
             currency=provider_row.currency if provider_row is not None else "USD",
             provider_factor=provider_row.cost_factor if provider_row is not None else None,
+            charged_units=_float_or_none(meta.get("provider_charged_units")),
+            unit_price=_float_or_none(meta.get("provider_unit_price")),
         )
         rate = await self._fx.rate_on((started_at or datetime.now(timezone.utc)).date())
         if (response.usage.raw or {}).get("estimated_by_router") and cost.cost_source == "computed":

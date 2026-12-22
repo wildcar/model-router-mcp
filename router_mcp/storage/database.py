@@ -59,6 +59,10 @@ class ServiceProviderRecord:
     # its real debit, in `currency`. The default for rows that carry no factor
     # of their own; None when nobody measured one.
     cost_factor: float | None = None
+    # What a million of the gateway's own units (BotHub's caps) costs, in
+    # `currency`. Set: the debit is asked for in every answer and booked from
+    # it, ahead of any factor. None: nothing extra is sent.
+    caps_price: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +76,7 @@ class ServiceProviderRecord:
             "catalog_scope": self.catalog_scope,
             "currency": self.currency,
             "cost_factor": self.cost_factor,
+            "caps_price": self.caps_price,
             "created_at": self.created_at,
         }
 
@@ -98,6 +103,7 @@ def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
         # every row written before the column existed are dollar rates.
         currency=(_col(r, "currency") if _col(r, "currency") in CURRENCIES else "USD"),
         cost_factor=_col(r, "cost_factor"),
+        caps_price=_col(r, "caps_price"),
     )
 
 
@@ -439,6 +445,8 @@ class Database(ProjectTables, InviteTables):
                     currency TEXT NOT NULL DEFAULT 'USD',
                     -- Default multiplier on a provider-reported sum; NULL = none.
                     cost_factor REAL,
+                    -- Price of a million of the gateway's units; NULL = not asked.
+                    caps_price REAL,
                     created_at DATETIME NOT NULL
                 );
 
@@ -661,6 +669,8 @@ class Database(ProjectTables, InviteTables):
             # Wave D. Every rate typed or synced so far is a dollar rate.
             "currency": "TEXT NOT NULL DEFAULT 'USD'",
             "cost_factor": "REAL",
+            # Off on every existing row: turning it on changes what is sent.
+            "caps_price": "REAL",
         },
         "projects": {
             # Off on every existing project: none of them was restricted before
@@ -923,6 +933,7 @@ class Database(ProjectTables, InviteTables):
         pricing_url: str | None = None,
         currency: str = "USD",
         cost_factor: float | None = None,
+        caps_price: float | None = None,
     ) -> ServiceProviderRecord:
         conn = await self._get_conn()
         async with self._write_lock:
@@ -930,13 +941,14 @@ class Database(ProjectTables, InviteTables):
                 """
                 INSERT INTO service_providers
                     (id, display_name, adapter, enabled, base_url, pricing_url,
-                     perimeter, catalog_scope, currency, cost_factor, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     perimeter, catalog_scope, currency, cost_factor, caps_price,
+                     created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     provider_id, display_name, ROW_ADAPTER, 1 if enabled else 0,
                     base_url, pricing_url, perimeter, catalog_scope, currency,
-                    cost_factor, _now(),
+                    cost_factor, caps_price, _now(),
                 ),
             )
             await conn.commit()
@@ -947,7 +959,7 @@ class Database(ProjectTables, InviteTables):
     _PATCHABLE_PROVIDER_COLUMNS = frozenset(
         {
             "display_name", "base_url", "pricing_url", "perimeter", "catalog_scope",
-            "currency", "cost_factor",
+            "currency", "cost_factor", "caps_price",
         }
     )
 

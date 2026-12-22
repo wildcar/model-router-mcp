@@ -2,8 +2,10 @@
 
 One instance per `service_providers` row with `adapter = 'openai-compat'`
 (ADR-0011): a self-hosted vLLM, an Ollama through its `/v1` path, a gateway
-such as BotHub. Nothing here is specific to one of them — the row carries the
-address, the perimeter and the catalog scope, the environment carries the key.
+such as BotHub. The row carries the address, the perimeter and the catalog
+scope, the environment carries the key. One thing is specific to a gateway:
+`caps_price` on the row makes the adapter speak BotHub's extension that names
+the debit in the answer; without it nothing outside the OpenAI schema is sent.
 
 What the class cannot declare, the instance does: `name`, `env_var`,
 `perimeter` and `catalog_scope` are set per row, because the same code serves
@@ -15,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 from typing import Any, Callable
 
 import httpx
@@ -182,6 +185,9 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         catalog_scope: str = "full",
         timeout_seconds: float = 60.0,
         retries: int = 2,
+        # Price of a million caps in the row's currency (BotHub). Set: the
+        # debit is asked for with every chat request.
+        caps_price: float | None = None,
         # For an attachment that arrives as a blob ref without its bytes.
         load_blob: Callable[[str], bytes] | None = None,
         # Tests hand in a transport; production leaves it alone.
@@ -195,6 +201,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         self.base_url = (base_url or "").strip().rstrip("/")
         self._api_key = api_key
         self._retries = retries
+        self._caps_price = caps_price
         self._load_blob = load_blob
         # No default Content-Type: httpx names the right one per request, JSON
         # for a chat and a multipart boundary for an image edit, and a default
@@ -235,6 +242,9 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         for key in merge_params(declared, model):
             if key in request.params:
                 payload[key] = request.params[key]
+        if self._caps_price is not None:
+            own = payload.get("bothub")
+            payload["bothub"] = {**(own if isinstance(own, dict) else {}), "include_usage": True}
 
         sink = stream.current_sink()
         if sink is not None:
@@ -298,6 +308,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
                 "finish_reason": finish,
                 "provider_request_id": data.get("id"),
                 "provider_cost_usd": reported,
+                **self._debit(raw_usage),
                 # The assistant message as the server wrote it, for an entry
                 # point that answers in the same shape (`/v1`): a refusal, a
                 # legacy `function_call` and the reasoning a server adds have
@@ -481,6 +492,23 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             return float(value) if value is not None else None
         except (TypeError, ValueError):
             return None
+
+    def _debit(self, raw_usage: dict[str, Any]) -> dict[str, float]:
+        """What the gateway debited, in caps, and what one costs.
+
+        Empty when the connection does not ask for it or the answer does not
+        say: the run is then priced as it was before.
+        """
+        block = raw_usage.get("bothub")
+        caps = block.get("caps") if isinstance(block, dict) else None
+        if self._caps_price is None or isinstance(caps, bool) or not isinstance(caps, (int, float)):
+            return {}
+        if not math.isfinite(caps) or caps < 0:
+            return {}
+        return {
+            "provider_charged_units": float(caps),
+            "provider_unit_price": self._caps_price / 1e6,
+        }
 
     @staticmethod
     def _booked_cost(

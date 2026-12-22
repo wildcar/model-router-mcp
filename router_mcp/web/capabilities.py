@@ -408,6 +408,7 @@ def build(
             # sum it reports (ADR-0011, wave D).
             "currency": p.currency,
             "cost_factor": p.cost_factor,
+            "caps_price": p.caps_price,
             "tasks": sorted(
                 t.value for t in adapters[p.id].supported_tasks
             ) if p.id in adapters else [],
@@ -473,7 +474,7 @@ def narrowed(payload: dict[str, Any], providers: set[str]) -> dict[str, Any]:
                     "base_url", "catalog_scope", "editable",
                     # How a run is priced is the operator's: a project is told
                     # what a run cost, and a factor is the gateway's margin.
-                    "currency", "cost_factor",
+                    "currency", "cost_factor", "caps_price",
                 )
             }
             for row in rows

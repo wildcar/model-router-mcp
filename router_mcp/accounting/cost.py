@@ -1,6 +1,8 @@
 """Per-request cost computation.
 
 Precedence:
+ -1. the debit itself, named in the answer in the provider's own units at a
+     known price (BotHub's caps) -> units x price
   0. a sum the provider reported times a `cost_factor` (a gateway that passes
      the upstream list price along and debits something else, ADR-0011)
   1. provider-reported cost (e.g. claude CLI total_cost_usd) -> used verbatim
@@ -83,6 +85,8 @@ class CostResult:
     fx_date: str | None = None
 
 
+# Also the mode of a sum booked from the provider's own units: like a factored
+# one it differs from `provider_cost_usd` by design.
 FACTOR_MODE = "provider_factor"
 
 
@@ -113,6 +117,8 @@ def compute_cost(
     reported: float | None = None,
     currency: str = "USD",
     provider_factor: float | None = None,
+    charged_units: float | None = None,
+    unit_price: float | None = None,
 ) -> CostResult:
     """Price one finished request, in the provider's `currency`.
 
@@ -123,8 +129,15 @@ def compute_cost(
 
     `reported` is the sum the provider itself named for the run (`usage.cost`),
     and `provider_factor` the connection's default multiplier for it; the row's
-    own is `model.cost_factor`.
+    own is `model.cost_factor`. `charged_units` is what the provider says it
+    debited, in units of its own worth `unit_price` each in `currency`.
     """
+    if charged_units is not None and unit_price is not None and not notional:
+        # No price and no factor kept by hand knows better than the debit.
+        term = _term("factor", "списание поставщика, caps", charged_units, unit_price)
+        return CostResult(
+            term["amount"], "provider", FACTOR_MODE, [term], currency=currency
+        )
     result = _compute(
         model, modality, usage, override_usd=override_usd, subscription=subscription,
         notional=notional, at=at, estimated=estimated, reported=reported,

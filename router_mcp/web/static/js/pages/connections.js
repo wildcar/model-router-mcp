@@ -78,6 +78,10 @@ function moneyCell(provider) {
   if (factor !== null && factor !== undefined) {
     parts.push(`множитель ${Number(factor).toLocaleString('ru-RU')}`);
   }
+  const caps = provider.caps_price;
+  if (caps !== null && caps !== undefined) {
+    parts.push(`${Number(caps).toLocaleString('ru-RU')} за млн caps`);
+  }
   return {
     text: parts.join(', '),
     className: rouble || parts.length > 1 ? '' : 'muted',
@@ -239,6 +243,7 @@ function resetForm() {
   $('row-scope').value = '';
   $('row-currency').value = 'USD';
   $('row-factor').value = '';
+  $('row-caps').value = '';
   $('row-legend').textContent = 'Новое подключение';
   $('row-save').textContent = 'Добавить';
   $('row-cancel').hidden = true;
@@ -255,6 +260,7 @@ function startEdit(provider) {
   $('row-scope').value = provider.catalog_scope || '';
   $('row-currency').value = provider.currency || 'USD';
   $('row-factor').value = provider.cost_factor ?? '';
+  $('row-caps').value = provider.caps_price ?? '';
   $('row-legend').textContent = `Подключение ${provider.id}`;
   $('row-save').textContent = 'Сохранить';
   $('row-cancel').hidden = false;
@@ -278,6 +284,7 @@ async function saveRow() {
     currency: $('row-currency').value,
     // An emptied field takes the factor off: null is a value here.
     cost_factor: $('row-factor').value.trim() === '' ? null : Number($('row-factor').value),
+    caps_price: $('row-caps').value.trim() === '' ? null : Number($('row-caps').value),
   };
   if ($('row-scope').value) body.catalog_scope = $('row-scope').value;
   const id = $('row-id').value.trim();

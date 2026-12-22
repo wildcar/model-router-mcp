@@ -406,8 +406,12 @@ function costFactorField(model, connection) {
   box.appendChild(el('h3', 'Множитель к сумме поставщика'));
   const unit = connection.currency === 'RUB' ? 'рублях' : 'долларах';
   const noDefault = connection.cost_factor === null || connection.cost_factor === undefined;
+  const named = connection.caps_price !== null && connection.caps_price !== undefined;
   let fallback;
-  if (!noDefault) {
+  if (named) {
+    fallback = 'Это подключение само называет списание в текстовых ответах, и записывается '
+      + 'оно. Множитель нужен на случай, если списания в ответе не окажется.';
+  } else if (!noDefault) {
     const shown = Number(connection.cost_factor).toLocaleString('ru-RU');
     fallback = 'Без своего берётся множитель подключения, ' + shown
       + ', и расход помечается как оценка.';

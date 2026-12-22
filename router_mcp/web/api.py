@@ -1170,6 +1170,7 @@ async def api_providers() -> dict[str, Any]:
             # multiplied by when a model has no factor of its own (wave D).
             "currency": p.currency,
             "cost_factor": p.cost_factor,
+            "caps_price": p.caps_price,
             "editable": p.adapter == ROW_ADAPTER,
         }
         for p in providers
@@ -1188,6 +1189,9 @@ class ProviderRowBody(BaseModel):
     # Default multiplier on the sum the provider reports; a model may carry
     # its own. Left out: none.
     cost_factor: float | None = None
+    # Price of a million of the gateway's own units (BotHub's caps), in
+    # `currency`: set, every chat answer is asked for its debit.
+    caps_price: float | None = None
 
 
 class ProviderRowPatch(BaseModel):
@@ -1202,11 +1206,12 @@ class ProviderRowPatch(BaseModel):
     pricing_url: str | None = None
     currency: str | None = None
     cost_factor: float | None = None    # an explicit null clears it
+    caps_price: float | None = None     # the same
 
 
 # Fields of a connection that change how its runs are booked and nothing about
 # where requests go: saving them does not read the model list again.
-_MONEY_FIELDS = frozenset({"currency", "cost_factor"})
+_MONEY_FIELDS = frozenset({"currency", "cost_factor", "caps_price"})
 
 
 async def _provider_card(provider_id: str, sync: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1244,6 +1249,7 @@ async def api_create_provider(body: ProviderRowBody) -> dict[str, Any]:
         body.id, body.display_name, body.base_url, body.perimeter,
         catalog_scope=body.catalog_scope, pricing_url=body.pricing_url,
         currency=body.currency, cost_factor=body.cost_factor,
+        caps_price=body.caps_price,
     )
     return await _provider_card(row.id, await _sync_row(row.id))
 
@@ -1878,7 +1884,10 @@ async def _unfactored(models: list[dict[str, Any]]) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for item in models:
         provider = providers.get(item["service_provider_id"])
-        if provider is None or provider.currency == "USD" or provider.cost_factor is not None:
+        if (
+            provider is None or provider.currency == "USD"
+            or provider.cost_factor is not None or provider.caps_price is not None
+        ):
             continue
         row = await core.db.get_registry_model(item["service_provider_id"], item["model_id"])
         if row is not None and row.cost_factor is None and not row.price_is_verified:

@@ -827,8 +827,20 @@ arithmetic `compute_cost` does on them.
 into what it debits, in the provider's currency. BotHub reports the upstream
 list price in dollars and debits roubles, and the ratio differs per model
 (ADR-0011), so the factor lives on the registry row, with a default on the
-connection. Human-only: no catalog sync writes it. For a finished request
-that carried `usage.cost`, in this order:
+connection. Human-only: no catalog sync writes it.
+
+**The debit named in the answer.** `service_providers.caps_price` is what a
+million of the gateway's own units (BotHub's caps) costs, in the connection's
+currency; NULL = off. With it set every chat request of the connection,
+streamed or not, asks for the debit (`"bothub": {"include_usage": true}`), and
+an answer that carries `usage.bothub.caps` is booked as `caps × caps_price /
+1e6`, `cost_source = 'provider'`, ahead of everything in the table below: a
+sum that was charged outranks any price or factor kept by hand. An answer
+without caps falls through to the table. Images are not asked for it. The
+units are whole numbers rounded up, so a run is overstated by less than one.
+A connection without `caps_price` is never sent the extra field.
+
+Otherwise, for a finished request that carried `usage.cost`, in this order:
 
 | The row has | Booked | `cost_source` |
 |---|---|---|
@@ -839,7 +851,7 @@ that carried `usage.cost`, in this order:
 | nothing, the connection is `RUB` | nothing | `unpriced` |
 
 `usage.cost` itself stays in `provider_cost_usd` in every case. A sum booked
-through a factor is marked `pricing_mode = 'provider_factor'` on the row and
+through a factor or from caps is marked `pricing_mode = 'provider_factor'` on the row and
 `cost.factored` in the `Run` envelope. The reconciliation («разошлось с
 поставщиком») leaves out such rows, where the two figures differ on purpose,
 and rows whose native currency is not the dollar, where they are in different
@@ -916,9 +928,9 @@ notice says so.
 `cost.currency`. `/usage` adds `confirmed_rub`, `unconfirmed_rub`,
 `total_rub` per bucket and in the totals; `get_usage` adds `total_cost_rub`.
 The estimate of a dry run carries `currency`; for a model booked through a
-factor it has no `value` and says the cost is known after the answer.
+factor, or from caps with no price in the registry, it has no `value` and says the cost is known after the answer.
 
-A project is not shown a factor or a connection's currency anywhere: not in
+A project is not shown a factor, a `caps_price` or a connection's currency anywhere: not in
 the model lists, `/capabilities`, the dry run, or a run's `cost.breakdown`
 (where the factor term is folded into one total for a project token). It can
 still divide `cost.rub` by `cost.provider_value`; both were a project's to read
@@ -927,8 +939,8 @@ before factors existed, and the ratio is left derivable on purpose.
 | Endpoint (operator only) | Does |
 |---|---|
 | `POST /projects`, `PATCH /projects/{id}` | accept `limit_rub` (number or null) and `alert_thresholds` (list of whole per cents, 1 to 100) |
-| `GET /projects`, `GET /projects/{id}` | `spend` = `{limit_rub, spent_rub, limit_left_rub, period_start, period_end}`; the card also lists `unfactored`, the granted pairs whose spend cannot reach the limit (a `RUB` connection, no factor on the row or the connection, no confirmed price) |
-| `POST /registry/providers`, `PATCH /registry/providers/{id}` | accept `currency` and `cost_factor` (positive number or null) on an `openai-compat` row |
+| `GET /projects`, `GET /projects/{id}` | `spend` = `{limit_rub, spent_rub, limit_left_rub, period_start, period_end}`; the card also lists `unfactored`, the granted pairs whose spend cannot reach the limit (a `RUB` connection, no factor on the row or the connection, no `caps_price`, no confirmed price) |
+| `POST /registry/providers`, `PATCH /registry/providers/{id}` | accept `currency`, `cost_factor` and `caps_price` (positive number or null) on an `openai-compat` row |
 | `PATCH /registry/models/{provider}/{model}` | accepts `cost_factor` (positive number; null clears) |
 | `GET /fx` | the rate in force today, its date and source, how old it is, the last failed read, the last 30 rows |
 | `PUT /fx` | `{usd_rub, date?}`: a rate typed by hand |
