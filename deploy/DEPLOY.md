@@ -150,8 +150,9 @@ the refusal a JSON error for programs; and the four new locations (`= /login`,
 Stored files (since 2026-12-22): `location /blobs/` with a counter of its own,
 `mr_files` (50 a second, 200 at once), and `mr_file_conns` in place of the 40
 connections: over HTTP/2 each request in flight is a connection, and a page of
-«Картинки» with its 40 previews met that limit by itself. On a live config port
-both zone lines (`mr_files`, `mr_file_conns`) and the location block by hand.
+«Картинки» with its 40 previews met that limit by itself. On a live config
+`sudo python3 deploy/nginx-add-blobs.py` shows the change and `--apply` makes it,
+keeps the old file in `/var/backups` and reloads nginx.
 
 The OpenAI-compatible API (since 2026-12-21, ADR-0013): the template has a
 `location /v1/` with the `mr_calls` limit, `proxy_buffering off` and the 3600s
