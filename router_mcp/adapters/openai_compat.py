@@ -266,25 +266,6 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             progress.emit(
                 "usage", "сервер не прислал usage в потоке: токены оценены по длине текста"
             )
-        # A function call is an answer: no text is what it looks like.
-        if not text and not tool_calls and not message.get("function_call"):
-            if finish == "length":
-                raise truncated_error(
-                    f"{self.display_name} model {model.model_id}",
-                    max_tokens=payload.get("max_tokens"),
-                    completion_tokens=raw_usage.get("completion_tokens"),
-                )
-            if finish == "content_filter":
-                raise ContentFiltered(
-                    f"{self.display_name} model {model.model_id} withheld the answer "
-                    "(finish_reason=content_filter)"
-                )
-            logger.warning(
-                "%s parse miss model=%s sample=%s", self.name, model.model_id,
-                json.dumps(choice0 or data, ensure_ascii=False)[:600],
-            )
-            raise EmptyResponse(f"{self.display_name} returned an empty response")
-
         details = openai_shaped_usage(raw_usage)
         usage = Usage(
             prompt_tokens=raw_usage.get("prompt_tokens"),
@@ -297,7 +278,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         )
         reported = self._reported_cost(raw_usage)
         override, estimate = self._booked_cost(model, reported)
-        return RouterResponse(
+        response = RouterResponse(
             task=request.task,
             provider=self.name,
             model_id=model.model_id,
@@ -319,6 +300,32 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             cost_override_usd=override,
             cost_is_estimate=estimate,
         )
+
+        # A function call is an answer: no text is what it looks like.
+        if not text and not tool_calls and not message.get("function_call"):
+            failure: ProviderError
+            if finish == "length":
+                failure = truncated_error(
+                    f"{self.display_name} model {model.model_id}",
+                    max_tokens=payload.get("max_tokens"),
+                    completion_tokens=raw_usage.get("completion_tokens"),
+                )
+            elif finish == "content_filter":
+                failure = ContentFiltered(
+                    f"{self.display_name} model {model.model_id} withheld the answer "
+                    "(finish_reason=content_filter)"
+                )
+            else:
+                logger.warning(
+                    "%s parse miss model=%s sample=%s", self.name, model.model_id,
+                    json.dumps(choice0 or data, ensure_ascii=False)[:600],
+                )
+                failure = EmptyResponse(f"{self.display_name} returned an empty response")
+            if raw_usage:
+                # The gateway metered the run and charged for it all the same.
+                failure.spent = response
+            raise failure
+        return response
 
     # --- streaming ----------------------------------------------------------
     async def _chat_stream(

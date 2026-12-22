@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from router_mcp.accounting.cost import (
@@ -1562,35 +1562,8 @@ class ModelRouter:
         if response_ref:
             step("blob", "response file stored", ref=response_ref)
 
-        subscription = None
-        if model.pricing_mode == "amortized_subscription" and model.subscription_id:
-            subscription = await self._db.get_subscription(model.subscription_id)
         meta = response.raw_meta or {}
-        # The provider's row says what currency its rates are in and what a
-        # sum it reports is worth; the day's rate turns one figure into two.
-        provider_row = await self._db.get_service_provider(model.service_provider_id)
-        cost = compute_cost(
-            model,
-            request.modality,
-            response.usage,
-            override_usd=response.cost_override_usd,
-            subscription=subscription,
-            notional=response.cost_is_notional,
-            at=started_at,
-            estimated=response.cost_is_estimate,
-            reported=_float_or_none(meta.get("provider_cost_usd")),
-            currency=provider_row.currency if provider_row is not None else "USD",
-            provider_factor=provider_row.cost_factor if provider_row is not None else None,
-            charged_units=_float_or_none(meta.get("provider_charged_units")),
-            unit_price=_float_or_none(meta.get("provider_unit_price")),
-        )
-        rate = await self._fx.rate_on((started_at or datetime.now(timezone.utc)).date())
-        if (response.usage.raw or {}).get("estimated_by_router") and cost.cost_source == "computed":
-            # The tokens were counted by length, because the server sent no
-            # usage. The sum is booked, against a limit as well, and labelled
-            # so nobody reconciles an invoice with it.
-            cost.cost_source = "estimated"
-        settle(cost, rate.usd_rub if rate else None, rate.date if rate else None)
+        cost = await self._price(request, model, response, started_at)
         step(
             "cost", "cost computed", cost_usd=cost.cost_usd, cost_source=cost.cost_source,
             cost_rub=cost.cost_rub, currency=cost.currency,
@@ -1823,6 +1796,45 @@ class ModelRouter:
             return json.dumps(messages, ensure_ascii=False)[:_TEXT_TRUNCATE]
         return None
 
+    async def _price(
+        self,
+        request: RouterRequest,
+        model: RegistryModel,
+        response: RouterResponse,
+        started_at: datetime | None,
+    ) -> CostResult:
+        """What a run the provider metered cost, stated in both currencies."""
+        subscription = None
+        if model.pricing_mode == "amortized_subscription" and model.subscription_id:
+            subscription = await self._db.get_subscription(model.subscription_id)
+        meta = response.raw_meta or {}
+        # The provider's row says what currency its rates are in and what a
+        # sum it reports is worth; the day's rate turns one figure into two.
+        provider_row = await self._db.get_service_provider(model.service_provider_id)
+        cost = compute_cost(
+            model,
+            request.modality,
+            response.usage,
+            override_usd=response.cost_override_usd,
+            subscription=subscription,
+            notional=response.cost_is_notional,
+            at=started_at,
+            estimated=response.cost_is_estimate,
+            reported=_float_or_none(meta.get("provider_cost_usd")),
+            currency=provider_row.currency if provider_row is not None else "USD",
+            provider_factor=provider_row.cost_factor if provider_row is not None else None,
+            charged_units=_float_or_none(meta.get("provider_charged_units")),
+            unit_price=_float_or_none(meta.get("provider_unit_price")),
+        )
+        rate = await self._fx.rate_on((started_at or datetime.now(timezone.utc)).date())
+        if (response.usage.raw or {}).get("estimated_by_router") and cost.cost_source == "computed":
+            # The tokens were counted by length, because the server sent no
+            # usage. The sum is booked, against a limit as well, and labelled
+            # so nobody reconciles an invoice with it.
+            cost.cost_source = "estimated"
+        settle(cost, rate.usd_rub if rate else None, rate.date if rate else None)
+        return cost
+
     async def _log_error(
         self,
         request: RouterRequest,
@@ -1848,7 +1860,37 @@ class ModelRouter:
             if isinstance(exc, (ProviderTimeout, StreamInterrupted))
             else "computed"
         )
+        # A failure the provider metered was billed like an answer: the tokens
+        # and the sum go on the row, or a project could spend past its limit
+        # on answers cut short.
+        spent = getattr(exc, "spent", None) if model is not None else None
+        billed: dict[str, Any] = {}
+        cost: CostResult | None = None
+        if spent is not None:
+            started_at = datetime.now(timezone.utc) - timedelta(seconds=time.monotonic() - t0)
+            cost = await self._price(request, model, spent, started_at)
+            cost_source = cost.cost_source
+            meta = spent.raw_meta or {}
+            billed = {
+                "prompt_tokens": spent.usage.prompt_tokens,
+                "completion_tokens": spent.usage.completion_tokens,
+                "total_tokens": spent.usage.total_tokens,
+                "cache_read_tokens": spent.usage.cache_read_tokens,
+                "cache_write_tokens": spent.usage.cache_write_tokens,
+                "reasoning_tokens": spent.usage.reasoning_tokens,
+                "usage_raw": spent.usage.raw,
+                "cost_usd": cost.cost_usd,
+                "pricing_mode": cost.pricing_mode,
+                "finish_reason": _finish_reason(spent),
+                "provider_request_id": _provider_request_id(meta),
+                "provider_cost_usd": _float_or_none(meta.get("provider_cost_usd")),
+                "cost_rub": cost.cost_rub,
+                "cost_currency": cost.currency,
+                "fx_rate": cost.fx_rate,
+                "fx_date": cost.fx_date,
+            }
         rec = RequestLogRecord(
+            **billed,
             external_user_id=request.external_user_id,
             modality=request.modality.value,
             task=request.task.value,
@@ -1904,4 +1946,10 @@ class ModelRouter:
             and not isinstance(exc, LimitExceeded)
         ):
             self._notifier.failed(exc, rec, log_id)
+        caller = current_caller()
+        if (
+            cost is not None and cost.cost_rub and request.project_id
+            and caller is not None and caller.limit_rub
+        ):
+            await self._limits.after_spend(request.project_id)
         return log_id

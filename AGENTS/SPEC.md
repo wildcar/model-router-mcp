@@ -865,7 +865,12 @@ units.
 - `fx_rate` / `fx_date` are the rate used and the day it was set for. With no
   rate known at all `cost_rub` of a dollar row is NULL and `cost_usd` of a
   rouble row is 0; «Обзор» lists that as work to do;
-- `unpriced`, `cost_unknown` and failed rows carry no `cost_rub`: a gap is not
+- a failed run the provider metered is priced like an answered one: an
+  `openai-compat` chat that ended with `response_truncated`, `content_filter`
+  or `empty_response` and carried `usage` keeps its tokens and its cost on the
+  error row, and counts against the limit. Other failures cost nothing, or
+  stay `cost_unknown`;
+- `unpriced`, `cost_unknown` and other failed rows carry no `cost_rub`: a gap is not
   a zero. Rows written before this wave have none either, nothing is
   backfilled.
 

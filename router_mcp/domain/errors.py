@@ -46,6 +46,10 @@ class RouterError(Exception):
         self.retry_after_s = retry_after_s
         self.hint = hint
         self.log_id: int | None = None
+        # The answer behind the failure (a `RouterResponse`), when the provider
+        # did the work and metered it but nothing usable came of it. Set by the
+        # adapter: the router prices the failed run from it, for it was billed.
+        self.spent: Any = None
 
 
 class BadRequest(RouterError):

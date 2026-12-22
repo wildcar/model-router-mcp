@@ -16,6 +16,8 @@ import pytest
 from router_mcp.adapters.openai_compat import OpenAICompatAdapter
 from router_mcp.blobs.store import BlobStore
 from router_mcp.domain import stream
+from router_mcp.domain.caller import Caller, reset_caller, set_caller
+from router_mcp.domain.errors import LimitExceeded, ProviderError
 from router_mcp.domain.messages import RouterRequest
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
@@ -40,8 +42,12 @@ def _row(model_id: str, **fields) -> RegistryModel:
 class Gateway:
     """Answers as BotHub does: caps only for a request that asked for them."""
 
-    def __init__(self, caps=894, cost: float | None = 0.00165795) -> None:
+    def __init__(
+        self, caps=894, cost: float | None = 0.00165795, *,
+        said: str = "pong", finish: str = "stop", metered: bool = True,
+    ) -> None:
         self.caps, self.cost = caps, cost
+        self.said, self.finish, self.metered = said, finish, metered
         self.sent: list[dict] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -52,18 +58,20 @@ class Gateway:
             usage["cost"] = self.cost
         if (body.get("bothub") or {}).get("include_usage") and self.caps is not None:
             usage["bothub"] = {"caps": self.caps}
+        if not self.metered:
+            usage = {}
         if body.get("stream"):
             chunks = [
-                {"id": "g", "choices": [{"index": 0, "delta": {"content": "pong"}}]},
-                {"id": "g", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                {"id": "g", "choices": [{"index": 0, "delta": {"content": self.said}}]},
+                {"id": "g", "choices": [{"index": 0, "delta": {}, "finish_reason": self.finish}],
                  "usage": usage},
             ]
             text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return httpx.Response(200, content=text, headers={"content-type": "text/event-stream"})
         return httpx.Response(200, json={
             "id": "g", "usage": usage,
-            "choices": [{"message": {"role": "assistant", "content": "pong"},
-                         "finish_reason": "stop"}],
+            "choices": [{"message": {"role": "assistant", "content": self.said},
+                         "finish_reason": self.finish}],
         })
 
 
@@ -143,6 +151,65 @@ async def test_without_usable_caps_the_old_rules_price_the_run(tmp_path, caps):
     priced = (await router.dispatch(_chat("priced"))).cost
     assert priced.cost_source == "computed" and priced.cost_rub == pytest.approx(0.15)
     assert (await router.dispatch(_chat("bare"))).cost.cost_source == "unpriced"
+    await db.close()
+
+
+async def _last_row(db: Database) -> dict:
+    return await db.get_request_log((await db.list_request_logs(limit=1))[0]["id"])
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("finish, code", [
+    ("length", "response_truncated"), ("content_filter", "content_filter"),
+    ("stop", "empty_response"),
+])
+async def test_a_failure_the_gateway_charged_for_keeps_its_cost(tmp_path, finish, code, streamed):
+    db, router = await _installed(tmp_path, Gateway(said="", finish=finish))
+    token = stream.set_sink((lambda chunk: None) if streamed else None)
+    try:
+        with pytest.raises(ProviderError) as failed:
+            await router.dispatch(_chat("bare"))
+    finally:
+        stream.reset_sink(token)
+    assert failed.value.code == code
+    row = await _last_row(db)
+    assert (row["status"], row["error_code"], row["finish_reason"]) == ("error", code, finish)
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (1000, 100)
+    assert row["cost_source"] == "provider" and row["cost_currency"] == "RUB"
+    assert row["cost_rub"] == pytest.approx(894 * 216 / 1e6)
+    assert row["cost_usd"] == pytest.approx(894 * 216 / 1e6 / 80)
+    await db.close()
+
+
+async def test_a_failure_nobody_metered_costs_nothing(tmp_path):
+    db, router = await _installed(tmp_path, Gateway(said="", finish="length", metered=False))
+    with pytest.raises(ProviderError):
+        await router.dispatch(_chat("priced"))
+    row = await _last_row(db)
+    assert row["cost_usd"] == 0 and row["cost_rub"] is None and row["prompt_tokens"] is None
+    await db.close()
+
+
+async def test_answers_cut_short_use_up_a_projects_limit(tmp_path):
+    db, router = await _installed(tmp_path, Gateway(said="", finish="length"))
+    crossed: list[str] = []
+
+    async def told(project_id: str) -> None:
+        crossed.append(project_id)
+
+    router._limits.after_spend = told
+    await db.create_project("app", "App", limit_rub=0.1)
+    await db.set_project_models("app", [("gw", "bare")])
+    marker = set_caller(Caller(project_id="app", name="app", limit_rub=0.1))
+    try:
+        # 0.193 roubles, over the limit of 0.1 at once.
+        with pytest.raises(ProviderError):
+            await router.dispatch(_chat("bare", project_id="app"))
+        assert crossed == ["app"]
+        with pytest.raises(LimitExceeded):
+            await router.dispatch(_chat("bare", project_id="app"))
+    finally:
+        reset_caller(marker)
     await db.close()
 
 
