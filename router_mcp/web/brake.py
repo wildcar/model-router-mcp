@@ -22,6 +22,11 @@ class Brake:
         self.max_failures = max_failures
         self.window_s = window_s
         self._failures: dict[str, list[float]] = {}
+        # The next sweep waits until the table has doubled or a window has
+        # passed: in a flood of fresh addresses nothing is stale, and a sweep
+        # per wrong try would walk all of them for nothing.
+        self._sweep_above = _SWEEP_ABOVE
+        self._sweep_after = 0.0
 
     def blocked(self, key: str, now: float | None = None) -> bool:
         now = time.time() if now is None else now
@@ -48,9 +53,12 @@ class Brake:
 
     def record(self, key: str, now: float | None = None) -> None:
         now = time.time() if now is None else now
-        if len(self._failures) > _SWEEP_ABOVE:
+        size = len(self._failures)
+        if size > self._sweep_above or (size > _SWEEP_ABOVE and now >= self._sweep_after):
             self._failures = {
                 k: kept for k, v in self._failures.items()
                 if (kept := [t for t in v if now - t < self.window_s])
             }
+            self._sweep_above = max(_SWEEP_ABOVE, 2 * len(self._failures))
+            self._sweep_after = now + self.window_s
         self._failures.setdefault(key, []).append(now)

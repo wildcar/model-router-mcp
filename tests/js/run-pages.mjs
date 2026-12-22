@@ -58,7 +58,7 @@ const projectCard = {
   project: { id: 'posinus', name: 'Posinus', status: 'active', all_models: false,
     problem: null, contact_email: 'owner@example.org', expires_at: null,
     app_url: 'https://example.org', app_name: null,
-    limit_rub: 5000, alert_thresholds: [80, 100],
+    limit_rub: 5000, alert_thresholds: [80, 100], report_every: 'day',
     created_at: '2026-11-26T10:00:00+00:00' },
   // Wave D: the month against the limit, the thresholds already told about,
   // and a granted model whose spend the limit cannot see.
@@ -67,6 +67,9 @@ const projectCard = {
   alerts: [{ threshold: 80, limit_rub: 5000, spent_rub: 4010,
     sent_at: '2026-12-01T18:00:00+00:00' }],
   unfactored: [{ service_provider_id: 'bothub', model_id: 'gpt-4.1-nano' }],
+  report: { letters: true, last: { every: 'day', period_start: '2026-12-01', attempts: 2,
+    attempted_at: '2026-12-02T06:05:00+00:00', sent_at: null, error: 'SMTPException: no' } },
+  openai_models: ['deepseek-chat'],
   tokens: [
     { id: 1, project_id: 'posinus', prefix: 'mrp_Ab12Cd', label: 'первый',
       created_at: '2026-11-26T10:05:00+00:00', last_used_at: '2026-11-26T12:00:00+00:00',
@@ -640,6 +643,14 @@ await runPage('projects', 'projects', async (doc, calls, settleNow) => {
     savedBody.limit_rub === 5000
     && JSON.stringify(savedBody.alert_thresholds) === '[80,100]',
     JSON.stringify(savedBody));
+
+  check('проекты: частота сводки уходит как задана', savedBody.report_every === 'day');
+  check('проекты: неудачная сводка названа',
+    card.textContent.includes('не ушла') && card.textContent.includes('SMTPException'));
+  check('проекты: адрес /v1 и пример с выданной моделью',
+    text(doc, 'openai-base').endsWith('/v1')
+    && text(doc, 'openai-example').includes('"model":"deepseek-chat"')
+    && text(doc, 'openai-example').includes('$MODEL_ROUTER_TOKEN'));
 
   // Issuing a token is the one moment it exists in clear.
   card.querySelectorAll('button').find((b) => b.textContent === 'Выпустить токен')

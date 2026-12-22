@@ -270,17 +270,26 @@ def _usable(model: RegistryModel, grant: Grant, fence: Fence) -> bool:
     return _granted(model, grant) and _inside(model, fence)
 
 
-def _costless(model: RegistryModel, outside: frozenset[str]) -> bool:
+def _costless(
+    model: RegistryModel, outside: frozenset[str], *, subscribed: bool = False
+) -> bool:
     """A model a spent limit does not stop (ADR-0011, wave D).
 
-    Served inside the perimeter, free as a fact, priced per request and with no
-    factor. All four: the registry's zeros are not the last word on what a run
+    Two kinds. One runs on a flat subscription (`subscribed`, the adapter's
+    word): the month is paid for and a run moves no money. Unless the operator
+    wrote a price or a factor on the row: that says it does.
+
+    The other is served inside the perimeter, free as a fact, priced per
+    request and with no factor. All four: the registry's zeros are not the last word on what a run
     costs. An outside provider may name a sum of its own that is booked as
     charged (a CLI engine outside a subscription), a subscription row is
     amortized whatever its rates say, and a factor turns a reported sum into
     money. A row whose price is merely unknown is not free either: its zeros
     are a gap. `outside` is every provider not marked `internal`.
     """
+    if subscribed and model.cost_factor is None:
+        if model.is_free or model.price_is_unknown:
+            return True
     return (
         model.service_provider_id not in outside
         and model.is_free
@@ -403,7 +412,7 @@ class ModelRouter:
         fence = await self.fence()
         # The month's spend against the limit, for a project that has one. With
         # the limit spent, what the scan and the ladder may range over shrinks
-        # to the rows that cannot cost money: local models have no limit.
+        # to the rows that cannot cost money: local and subscription models.
         budget = await self.budget()
         spent = budget is not None and budget.exhausted
         outside = (
@@ -428,7 +437,7 @@ class ModelRouter:
                 # Likewise before the policy: stepping to a neighbour would
                 # hide that the request was about to leave the perimeter.
                 raise self._outside(model.model_id, model.service_provider_id)
-            if spent and model is not None and not _costless(model, outside):
+            if spent and model is not None and not self._costless(model, outside):
                 # The same id may be served free from inside as well, and a
                 # caller cannot name the provider of a pinned id: the free row
                 # is then the one it gets, as an inside row is for the
@@ -644,6 +653,12 @@ class ModelRouter:
             return None
         return await self._limits.budget(caller.project_id, caller.limit_rub)
 
+    def _costless(self, model: RegistryModel, outside: frozenset[str]) -> bool:
+        adapter = self._adapters.get(model.service_provider_id)
+        return _costless(
+            model, outside, subscribed=adapter is not None and adapter.on_subscription
+        )
+
     async def _free_twin(
         self, model_id: str, grant: Grant, fence: Fence, outside: frozenset[str]
     ) -> RegistryModel | None:
@@ -651,7 +666,7 @@ class ModelRouter:
         cost money; a live one first."""
         twins = [
             row for row in await self._db.get_registry_models_by_id(model_id)
-            if _usable(row, grant, fence) and _costless(row, outside)
+            if _usable(row, grant, fence) and self._costless(row, outside)
         ]
         twins.sort(key=lambda row: (not row.is_active, row.service_provider_id))
         return twins[0] if twins else None
@@ -670,7 +685,7 @@ class ModelRouter:
         return frozenset(
             (m.service_provider_id, m.model_id)
             for m in pool
-            if _usable(m, grant, fence) and _costless(m, outside)
+            if _usable(m, grant, fence) and self._costless(m, outside)
         )
 
     @staticmethod
@@ -1118,7 +1133,7 @@ class ModelRouter:
             elif (
                 spent
                 and requested is not None
-                and not _costless(requested, outside)
+                and not self._costless(requested, outside)
                 and await self._free_twin(requested.model_id, grant, fence, outside) is None
             ):
                 assert budget is not None

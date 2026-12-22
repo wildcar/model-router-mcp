@@ -35,6 +35,7 @@ from router_mcp.domain.task import Task
 from router_mcp.notify.service import Notifier, build_notifier
 from router_mcp.projects import InviteService, ProjectService
 from router_mcp.projects.limits import LimitWatch
+from router_mcp.projects.reports import ReportService
 from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
@@ -94,6 +95,8 @@ class AppCore:
     # (ADR-0011, wave D). Both always present.
     fx: FxRates | None = None
     limits: LimitWatch | None = None
+    # The daily or weekly summary a project's contact may get by mail.
+    reports: ReportService | None = None
     # The update from the console (SPEC 53): requests to the runner and its
     # state. Always present; `mode` says whether the buttons do anything.
     updates: UpdateService | None = None
@@ -435,6 +438,7 @@ def _build_adapters(settings: Settings) -> list[ProviderSpec]:
             adapter=CodexCliAdapter(
                 command=settings.codex_command,
                 timeout_sec=settings.cli_run_timeout_sec,
+                subscription=settings.codex_cli_subscription,
                 allowed_cwd_roots=settings.allowed_cwd_roots(),
                 default_cwd=settings.cli_default_cwd,
             ),
@@ -569,6 +573,7 @@ async def build_core(settings: Settings) -> AppCore:
         notifier=notifier,
         fx=fx,
         limits=limits,
+        reports=ReportService(db, limits, notifier),
         updates=UpdateService(settings),
     )
     core.runs = RunRegistry(

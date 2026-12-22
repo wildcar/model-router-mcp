@@ -680,6 +680,8 @@ class Database(ProjectTables, InviteTables):
             # operator's decision too.
             "limit_rub": "REAL",
             "alert_thresholds": "TEXT NOT NULL DEFAULT '80,100'",
+            # Nobody gets a letter they did not ask for.
+            "report_every": "TEXT NOT NULL DEFAULT ''",
         },
         "registry_models": {
             # Wave D: no row had a factor, and without one nothing changes.

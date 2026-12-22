@@ -391,6 +391,39 @@ def test_free_past_a_limit_means_inside_per_request_and_without_a_factor():
     assert not _costless(_model("rented", 0.001, "inside"), outside)
 
 
+def test_a_subscription_is_not_stopped_unless_a_price_was_written_on_the_row():
+    outside = frozenset({"codex"})
+
+    def costless(**fields):
+        price = fields.pop("price", 0.0)
+        return _costless(_model("m", price, "codex", **fields), outside, subscribed=True)
+
+    # The catalog publishes no prices for a subscription: the usual row.
+    assert costless(price_source_kind="unknown")
+    assert costless()
+    # The operator says a run here costs money, and is believed.
+    assert not costless(price=0.001)
+    assert not costless(cost_factor=2.0)
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_model_answers_past_the_limit(tmp_path):
+    db, router, adapters, _told = await _installation(tmp_path)
+    adapters["codex"] = Scripted("codex")
+    adapters["codex"].on_subscription = True
+    await db.upsert_service_provider("codex", "Codex", "x", None)
+    await db.upsert_registry_model(_model("gpt", 0.0, "codex", price_source_kind="unknown"))
+    caller = await _project(db, "sub", 0.0, [PAID, ("codex", "gpt")])
+    with calling_as(caller):
+        with pytest.raises(LimitExceeded):
+            await router.dispatch(_chat("paid"))
+        assert (await router.dispatch(_chat("gpt"))).response.model_id == "gpt"
+        # Named by nobody, it is also what is left to choose from.
+        assert (await router.dispatch(_chat())).response.model_id == "gpt"
+    assert adapters["gateway"].calls == []
+    await db.close()
+
+
 @pytest.mark.asyncio
 async def test_a_zero_priced_row_outside_is_not_a_way_past_the_limit(tmp_path):
     db, router, adapters, _told = await _installation(tmp_path)

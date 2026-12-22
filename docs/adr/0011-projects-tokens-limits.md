@@ -704,6 +704,12 @@ live requests that returned the debit itself:
 - Tokens travel in a header, so every installation needs TLS in front of the
   router. The new one will have it (owner, 2026-11-26).
 
+**2026-12-22, after a spent limit.** The owner confirmed that whatever moves no
+money keeps answering, and added subscriptions to local models. Which provider
+runs on one is the adapter's word, not the registry's: a subscription row looks
+like any row nobody priced, and a missing price alone must not open a way past
+the limit. A price or a factor typed on the row outranks the adapter.
+
 ## Open questions
 
 1. **BotHub's factors beyond four text models.** Measured: gpt-4.1-mini,

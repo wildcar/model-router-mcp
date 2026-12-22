@@ -57,6 +57,8 @@ def client(app_db_path, tmp_path_factory):
         FX_SOURCE="off",
         # The console login is tested on its own app (test_web_login.py).
         WEB_AUTH_HTPASSWD=None,
+        # A mail server is real too: no letter leaves a test run.
+        NOTIFY_SMTP_HOST=None,
     )
     with TestClient(build_app(settings)) as c:
         # Every module shares this app and one client address, and several of

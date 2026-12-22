@@ -166,6 +166,22 @@ def test_the_brake_does_not_grow_without_bound():
     assert len(brake._failures) < 10
 
 
+def test_a_flood_of_fresh_addresses_is_not_walked_on_every_try():
+    """Nothing in the window can be swept, so the next sweep waits until the
+    table has doubled instead of coming with the very next address."""
+    brake = Brake(max_failures=2, window_s=600)
+    sweeps, before = 0, brake._failures
+    for n in range(20_500):
+        brake.record(f"addr-{n}", now=1.0)
+        if brake._failures is not before:
+            sweeps, before = sweeps + 1, brake._failures
+    assert sweeps == 3
+    # The flood is over: one sweep empties the table and the threshold is back.
+    for n in range(20_000):
+        brake.record(f"late-{n}", now=1000.0)
+    assert not any(key.startswith("addr") for key in brake._failures)
+
+
 def test_on_the_real_app_issuing_and_revoking_are_seen_at_once(client):
     """The live set is kept in memory: a token just issued must pass a
     counted-out address at once, and a token just revoked must not."""

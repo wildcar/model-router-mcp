@@ -24,7 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
 
-from router_mcp.domain.caller import require_caller
+from router_mcp.domain.caller import Caller, require_caller
 from router_mcp.domain.errors import BadRequest, Conflict, NotConfigured, NotFound
 from router_mcp.domain.messages import (
     ATTACHMENT_ROLES,
@@ -46,6 +46,7 @@ from router_mcp.providers import cost_factor as clean_cost_factor
 from router_mcp.registry.models import PriceSchedule, RegistryModel
 from router_mcp.registry.service import RETIRED_BY_OPERATOR
 from router_mcp.storage.database import ROW_ADAPTER
+from router_mcp.storage.projects import ProjectRecord
 from router_mcp.runtime import get_core
 from router_mcp.web import capabilities, health, mcp_summary, public_blobs, retention, thumbs
 from router_mcp.web.access import api_gate, own_project, project_api
@@ -1821,6 +1822,8 @@ class ProjectBody(BaseModel):
     limit_rub: float | None = None
     # Per cent of the limit at which a letter goes out; left out means 80, 100.
     alert_thresholds: list[int] | None = None
+    # "day" | "week": a summary to `contact_email`; left out means none.
+    report_every: str | None = None
 
 
 class ProjectPatch(BaseModel):
@@ -1835,6 +1838,7 @@ class ProjectPatch(BaseModel):
     perimeter_only: bool | None = None
     limit_rub: float | None = None             # null removes the limit
     alert_thresholds: list[int] | None = None  # [] or null: no letters
+    report_every: str | None = None            # "day" | "week"; null: no summary
 
 
 class TokenBody(BaseModel):
@@ -1865,6 +1869,14 @@ async def _project_card(project_id: str) -> dict[str, Any]:
         # about in it.
         "spend": budget.as_dict(),
         "alerts": await core.db.list_project_alerts(project_id, budget.period.key),
+        # The summary by mail: whether there is a server to send it through,
+        # and what became of the last letter.
+        "report": {
+            "letters": core.notifier is not None and core.notifier.writes_letters,
+            "last": await core.db.last_project_report(project_id),
+        },
+        # The names a client of `/v1` writes in `model`.
+        "openai_models": await _openai_names(project),
         # Granted models whose spend cannot reach the limit: the connection
         # debits roubles, and nobody said what its dollar figure is worth for
         # this model. Their runs are booked `unpriced`.
@@ -1876,6 +1888,17 @@ async def _project_card(project_id: str) -> dict[str, Any]:
         # What its rows in the log ran on: the list a grant is filled from.
         "log_models": await core.db.project_log_pairs(project_id),
     }
+
+
+async def _openai_names(project: ProjectRecord) -> list[str]:
+    # Imported here: `openai_api` is built on this module.
+    from router_mcp.web.openai_api import chat_models, listed
+
+    caller = Caller(
+        project_id=project.id, name=project.name, all_models=project.all_models,
+        perimeter_only=project.perimeter_only,
+    )
+    return list(listed(await chat_models(caller)))
 
 
 async def _unfactored(models: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -1931,6 +1954,7 @@ async def api_create_project(body: ProjectBody) -> dict[str, Any]:
         app_url=body.app_url,
         app_name=body.app_name,
         perimeter_only=body.perimeter_only,
+        report_every=body.report_every,
         **money,
     )
     return await _project_card(project.id)

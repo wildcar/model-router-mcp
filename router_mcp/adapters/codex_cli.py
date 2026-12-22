@@ -37,11 +37,15 @@ class CodexCliAdapter(ProviderAdapter):
         timeout_sec: int,
         allowed_cwd_roots: list[str],
         default_cwd: str | None = None,
+        subscription: bool = False,
     ) -> None:
         self._argv = shlex.split(command)
         self._timeout = timeout_sec
         self._allowed_roots = allowed_cwd_roots
         self._default_cwd = default_cwd or os.getcwd()
+        # The CLI signs in with a ChatGPT account or an API key and does not say
+        # which, so this is configuration (`CODEX_CLI_SUBSCRIPTION`).
+        self.on_subscription = subscription
 
     def is_configured(self) -> bool:
         return bool(self._argv) and resolve_executable(self._argv[0]) is not None

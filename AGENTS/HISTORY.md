@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-22 · сводка проекту на почту, /v1 на карточке, подписки после лимита
+- What: `report_every` (day, week) шлёт на почту проекта запросы, ошибки и расход за период; карточка показывает адрес `/v1`, имена моделей и пример curl; модели по подписке отвечают и после исчерпания лимита; `/blobs/` получил свой предел в шаблоне nginx, счётчик неверных токенов больше не перебирает всю таблицу на каждой попытке.
+- Why: ответы владельца по остатку плана и его просьба о сводке.
+- Files: router_mcp/projects/reports.py, router_mcp/{storage/projects.py,notify/service.py,app.py,routing/router.py,web/brake.py,web/static/js/pages/projects.js}, deploy/nginx-model-router.conf, tests/test_reports.py
+- Next: перенести блок `/blobs/` в nginx обеих установок, посмотреть карточку в браузере.
+
 ## 2026-12-22 · оплаченные ошибки со стоимостью у OpenRouter, DeepSeek и Claude API
 - What: те же три ошибки сохраняют токены и стоимость. DeepSeek и Claude считаются по ценам реестра, OpenRouter по сумме `usage.cost`, без неё стоимости нет. Отказ Claude до начала ответа пишется со стоимостью только в категориях, которые Anthropic оплачивает (`BILLED_REFUSALS`).
 - Why: просьба владельца; лимит проекта не видел таких списаний.

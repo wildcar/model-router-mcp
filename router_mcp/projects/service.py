@@ -27,6 +27,7 @@ from router_mcp.storage.database import Database
 from router_mcp.storage.projects import (
     LOG_SOURCE_FIELDS,
     PROJECT_STATUSES,
+    REPORT_PACES,
     ProjectRecord,
     parse_thresholds,
 )
@@ -182,6 +183,7 @@ class ProjectService:
             # for it. `limit_rub` and `limit_left_rub` are null without a limit.
             **(await self._limits.budget_of(project)).as_dict(),
             "alert_thresholds": parse_thresholds(project.alert_thresholds),
+            "report_every": project.report_every,
             "models": [
                 {
                     "provider": m["service_provider_id"],
@@ -272,6 +274,14 @@ class ProjectService:
                 out[key] = _limit(value)
             elif key == "alert_thresholds":
                 out[key] = _thresholds(value)
+            elif key == "report_every":
+                value = _clean(value) or ""
+                if value and value not in REPORT_PACES:
+                    raise BadRequest(
+                        f"Неизвестная частота сводки {value!r}; допустимые: "
+                        f"{', '.join(REPORT_PACES)} или пустое значение"
+                    )
+                out[key] = value
             else:
                 out[key] = _clean(value)
         return out

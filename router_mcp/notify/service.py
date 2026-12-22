@@ -164,12 +164,27 @@ class Notifier:
     def enabled(self) -> bool:
         return bool(self._channels)
 
+    @property
+    def writes_letters(self) -> bool:
+        """Whether a project's contact can be written to: an SMTP server is set."""
+        return self._mailer is not None
+
+    @property
+    def service_name(self) -> str:
+        return self._service
+
+    async def send_letter(self, to: str, subject: str, lines: list[str]) -> None:
+        """One letter to a project's contact. Raises when it does not go."""
+        if self._mailer is None:
+            raise NotConfigured("No SMTP server is configured (NOTIFY_SMTP_HOST)")
+        await self._mailer.send_to(to, subject, lines)
+
     def describe(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
             "channels": [channel.describe() for channel in self._channels],
             # Whether a project can be written to at all (its limit thresholds).
-            "project_letters": self._mailer is not None,
+            "project_letters": self.writes_letters,
             "muted_codes": sorted(self._muted_codes),
             "muted_apps": sorted(self._muted_apps),
             "muted_users": sorted(self._muted_users),
@@ -444,7 +459,7 @@ class Notifier:
                 f"Проект «{project.name}» ({project.id}) израсходовал месячный лимит.",
                 sums,
                 f"Платные модели до {resets} отвечают ошибкой limit_exceeded. "
-                "Локальные модели, за которые плата не берётся, работают как раньше.",
+                "Локальные модели и модели по подписке работают как раньше.",
                 "Чтобы поднять лимит, напишите администратору сервиса.",
             ]
         else:
@@ -457,8 +472,8 @@ class Notifier:
                 "месячного лимита.",
                 sums,
                 f"Когда лимит закончится, платные модели до {resets} будут отвечать "
-                "ошибкой limit_exceeded. Локальные модели, за которые плата не "
-                "берётся, продолжат работать.",
+                "ошибкой limit_exceeded. Локальные модели и модели по подписке "
+                "продолжат работать.",
                 "Если лимита не хватит, напишите администратору сервиса заранее.",
             ]
         return subject, lines

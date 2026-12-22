@@ -229,6 +229,9 @@ class Settings(BaseSettings):
     # or a subscription. Under a subscription that sum was never charged, so it
     # is logged as notional and kept out of real-money totals.
     claude_cli_subscription: bool = Field(default=True, alias="CLAUDE_CLI_SUBSCRIPTION")
+    # The same question about codex: signed in with a ChatGPT account (true) or
+    # with an API key. Only a subscription answers past a project's spent limit.
+    codex_cli_subscription: bool = Field(default=True, alias="CODEX_CLI_SUBSCRIPTION")
     # Comma-separated list of directory prefixes a CLI request may use as cwd.
     cli_allowed_cwd_roots: str = Field(default="", alias="CLI_ALLOWED_CWD_ROOTS")
     # Default working directory for CLI runs; empty = the router process cwd.

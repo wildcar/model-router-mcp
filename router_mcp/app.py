@@ -319,6 +319,20 @@ async def retention_sweep_loop(core, interval_seconds: int) -> None:
             logger.warning("Scheduled retention purge failed", exc_info=True)
 
 
+# How often the timer looks for summary letters that are due.
+REPORT_CHECK_SECONDS = 600
+
+
+async def report_loop(core, interval_seconds: int = REPORT_CHECK_SECONDS) -> None:
+    """Send the projects' daily and weekly summaries as they fall due."""
+    while True:
+        try:
+            await core.reports.send_due()
+        except Exception:  # pragma: no cover - the timer must survive anything
+            logger.warning("Summary letters failed", exc_info=True)
+        await asyncio.sleep(interval_seconds)
+
+
 _LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 _LOCAL_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
@@ -378,6 +392,8 @@ def build_app(settings: Settings | None = None) -> FastAPI:
                     retention_sweep_loop(core, settings.retention_sweep_interval_seconds)
                 )
             )
+        if core.notifier is not None and core.notifier.writes_letters:
+            tasks.append(asyncio.create_task(report_loop(core)))
         try:
             async with mcp.session_manager.run():
                 # An update whose runner is gone gets its outcome here, from

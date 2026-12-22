@@ -298,6 +298,11 @@ class ProviderAdapter(abc.ABC):
     # its model from the row, which is all but the CLI.
     MODEL_PARAMS: tuple[str, ...] = ()
 
+    # Whether a run here goes against a flat subscription, so that no money
+    # moves for it. A project whose monthly limit is spent keeps such models
+    # (ADR-0011). An adapter that cannot tell is told by a setting.
+    on_subscription: bool = False
+
     # The largest file this provider accepts inline; anything above it has to be
     # handed over as a URL it can fetch, which needs `PUBLIC_BLOB_BASE_URL` and a
     # signing key. `None` means the provider does not take files by link at all,

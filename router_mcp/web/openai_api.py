@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from router_mcp.domain import stream
+from router_mcp.domain.caller import Caller
 from router_mcp.domain.errors import BadRequest, NotFound, RouterError
 from router_mcp.domain.messages import RouterRequest
 from router_mcp.domain.task import Task
@@ -66,11 +67,12 @@ def _bad(message: str, param: str) -> BadRequest:
 # --- models -------------------------------------------------------------------
 
 
-async def _chat_models() -> list[RegistryModel]:
-    """The caller's live rows that can hold a conversation."""
+async def chat_models(caller: Caller | None = None) -> list[RegistryModel]:
+    """The caller's live rows that can hold a conversation. `caller` is for
+    the operator's card of a project; a request speaks for itself."""
     core = get_core()
     models = await core.registry.get_models(allow_sync=False)
-    models = _narrowed(models, await core.router.grant(), await core.router.fence())
+    models = _narrowed(models, await core.router.grant(caller), await core.router.fence(caller))
     return [m for m in models if any(task in m.tasks for task in CHAT_TASKS)]
 
 
@@ -124,7 +126,7 @@ def _model_object(name: str, model: RegistryModel) -> dict[str, Any]:
 @openai_router.get("/models")
 @project_api
 async def list_models() -> dict[str, Any]:
-    names = listed(await _chat_models())
+    names = listed(await chat_models())
     return {
         "object": "list",
         "data": [_model_object(name, model) for name, model in names.items()],
@@ -134,7 +136,7 @@ async def list_models() -> dict[str, Any]:
 @openai_router.get("/models/{name:path}")
 @project_api
 async def get_model(name: str) -> dict[str, Any]:
-    names = listed(await _chat_models())
+    names = listed(await chat_models())
     model = names.get(name)
     if model is None:
         # Both spellings of a row are accepted in a request, so both are here.
@@ -170,7 +172,7 @@ async def _pair_of(
     is handed on as it came, and the router says what is wrong with it.
     """
     if names is None:
-        names = listed(await _chat_models())
+        names = listed(await chat_models())
     row = names.get(name)
     if row is not None:
         return row.model_id, row.service_provider_id

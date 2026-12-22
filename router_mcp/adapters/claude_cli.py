@@ -50,6 +50,7 @@ class ClaudeCliAdapter(ProviderAdapter):
         # CLI does not say which mode it is in, so this is configuration
         # (`CLAUDE_CLI_SUBSCRIPTION`), defaulting to the way this host runs it.
         self._subscription = subscription
+        self.on_subscription = subscription
 
     def is_configured(self) -> bool:
         return resolve_executable(self._argv[0]) is not None

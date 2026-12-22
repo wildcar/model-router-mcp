@@ -210,16 +210,32 @@ function recordBlock(project) {
   limit.step = 'any';
   const thresholds = textInput((project.alert_thresholds || []).join(', '));
   thresholds.placeholder = '80, 100';
+  const summary = el('select');
+  summary.id = 'report-every';
+  for (const [value, word] of [['', 'не отправлять'], ['day', 'каждый день'],
+    ['week', 'каждую неделю']]) {
+    const option = el('option', word);
+    option.value = value;
+    summary.appendChild(option);
+  }
+  summary.value = project.report_every || '';
   if (!builtIn) {
     const money = el('div', undefined, { className: 'row fields' });
     money.appendChild(field('Лимит в месяц, ₽', limit,
-      'Пусто: без лимита. Ноль: только локальные модели, за которые плата не берётся. '
+      'Пусто: без лимита. Ноль: только локальные модели и модели по подписке. '
       + 'Месяц календарный, по времени UTC.'));
     money.appendChild(field('Пороги писем, %', thresholds,
       'Доли лимита, при которых проект получает письмо на почту для связи, '
       + 'а вы получаете оповещение. Пусто: писем нет.'));
     block.appendChild(money);
     block.appendChild(spendLine());
+    const letters = el('div', undefined, { className: 'row fields' });
+    letters.appendChild(field('Сводка на почту', summary,
+      'Запросы, ошибки и расход по моделям за прошедший день или неделю '
+      + '(с понедельника по воскресенье, UTC). Уходит на почту для связи после 06:00 UTC; '
+      + 'первая придёт в течение десяти минут, за последний законченный период.'));
+    block.appendChild(letters);
+    block.appendChild(reportLine(project));
   }
 
   if (!builtIn) {
@@ -244,6 +260,7 @@ function recordBlock(project) {
           expires_at: expires.value || null,
           perimeter_only: perimeter.checked,
           limit_rub: String(limit.value).trim() === '' ? null : Number(limit.value),
+          report_every: summary.value || null,
           alert_thresholds: thresholds.value.split(/[\s,;]+/).filter(Boolean).map(Number),
         });
         if (body.alert_thresholds.some((n) => !Number.isInteger(n))) {
@@ -275,7 +292,7 @@ function spendLine() {
     text += ` из ${rub(spend.limit_rub)}, осталось ${rub(spend.limit_left_rub)}.`;
     if (spend.spent_rub >= spend.limit_rub) {
       text += ' Лимит израсходован: платные модели отвечают limit_exceeded, '
-        + 'локальные бесплатные работают.';
+        + 'локальные и по подписке работают.';
     }
   } else {
     text += '.';
@@ -295,6 +312,76 @@ function spendLine() {
       { className: 'warn' }));
   }
   return box;
+}
+
+// Why a summary that was asked for may not arrive, and what became of the last.
+function reportLine(project) {
+  const box = el('div', undefined, { className: 'under' });
+  const report = card.report;
+  if (!report) return box;
+  if (project.report_every && !report.letters) {
+    box.appendChild(el('div',
+      'Сводка не уйдёт: почтовый сервер не настроен (NOTIFY_SMTP_HOST в .env).',
+      { className: 'warn' }));
+  } else if (project.report_every && !project.contact_email) {
+    box.appendChild(el('div', 'Сводка не уйдёт: у проекта нет почты для связи.',
+      { className: 'warn' }));
+  }
+  const last = report.last;
+  if (last) {
+    const what = `${last.every === 'week' ? 'за неделю с' : 'за'} ${last.period_start}`;
+    box.appendChild(last.sent_at
+      ? el('div', `Последняя сводка ${what} отправлена ${when(last.sent_at)}.`)
+      : el('div', `Сводка ${what} не ушла, попыток: ${last.attempts}. ${last.error || ''}`,
+        { className: 'warn' }));
+  }
+  return box;
+}
+
+// How a program written for OpenAI is pointed here: the address, the key and
+// a call that works as it is once the token is in the environment.
+function connectBlock() {
+  const block = el('fieldset', undefined, { className: 'block' });
+  block.appendChild(el('legend', 'Подключение'));
+  const base = `${window.location.origin}/v1`;
+  const names = card.openai_models || [];
+  const copyable = (text, id, done) => {
+    block.appendChild(el('pre', text, { className: 'mono', id }));
+    const tools = el('div', undefined, { className: 'row' });
+    tools.appendChild(el('button', 'Копировать', {
+      className: 'small',
+      onClick: () => {
+        navigator.clipboard?.writeText(text);
+        toast(done);
+      },
+    }));
+    block.appendChild(tools);
+  };
+  block.appendChild(el('div',
+    'Адрес для программ, написанных под API OpenAI (base URL). Ключом служит токен проекта.',
+    { className: 'under' }));
+  copyable(base, 'openai-base', 'Адрес скопирован');
+  if (!names.length) {
+    block.appendChild(el('p',
+      'Проекту не выдано ни одной текстовой модели, поэтому по этому адресу ему пока '
+      + 'некого вызвать.', { className: 'hint warn' }));
+    return block;
+  }
+  block.appendChild(el('div', `Имена для поля model: ${names.join(', ')}.`,
+    { className: 'under' }));
+  const body = JSON.stringify({
+    model: names[0], messages: [{ role: 'user', content: 'Ответь одним словом: работает?' }],
+  });
+  copyable([
+    `curl ${base}/chat/completions \\`,
+    '  -H "Authorization: Bearer $MODEL_ROUTER_TOKEN" \\',
+    '  -H "Content-Type: application/json" \\',
+    `  -d '${body}'`,
+  ].join('\n'), 'openai-example', 'Пример скопирован');
+  block.appendChild(el('div',
+    'Токен в примере берётся из переменной окружения MODEL_ROUTER_TOKEN.',
+    { className: 'under' }));
+  return block;
 }
 
 function tokensBlock(project) {
@@ -642,6 +729,7 @@ function renderCard() {
       { className: 'hint' }));
   } else {
     host.appendChild(tokensBlock(project));
+    host.appendChild(connectBlock());
     host.appendChild(modelsBlock(project));
   }
   const old = oldRowsBlock(project);

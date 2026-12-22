@@ -104,6 +104,7 @@ on it; adapters never touch storage/mcp directly.
 52. ✅ A caller without access is bounded before any token is checked: per client address the nginx template limits requests (`/mcp` and the API; the sign-in page and invitation links separately) and connections, and the application counts unknown tokens and stops looking them up, while a live token from the same address still passes. See «Who is calling» and «Deployment».
 53. ✅ The service is updated from the console: «Обзор» shows the commit that runs, asks the repository what is new, and one button moves the installation to the head of its branch — fetched, fast-forwarded, import-checked, restarted, and put back if it does not answer `/health`. The work is done by a separate process, never by the web process itself. See «Update from the console (53)».
 54. ✅ An OpenAI-compatible API on `/v1`: `GET /v1/models` and `POST /v1/chat/completions`, with `stream`, `tools` and `response_format`, behind the same project token, grant, limit and journal. A client written for OpenAI changes its base URL and key. Streaming and function calls are real on `openai-compat` connections; the built-in adapters answer text, whole. See «The OpenAI-compatible API (54)». [ADR-0013]
+55. ✅ A project's contact may get a summary by mail, daily or weekly: requests, failures, tokens and roubles by model for the last finished period. Off unless the operator turns it on. See «Summary letters (55)».
 
 ## Tasks, media and billing groups (30)
 
@@ -897,8 +898,12 @@ of the project's `cost_rub` over rows whose source is real money (`computed`,
   refused with `limit_exceeded` (402, not retriable, `hint = {kind:
   "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see:
   "get_project"}`), pinned or not, before any fallback policy is looked at.
-- A local model keeps answering: the owner's rule is that local models have
-  no limit. Local means all four of: served from an `internal` connection,
+- What moves no money keeps answering (the owner's rule: local models, and
+  since 2026-12-22 subscriptions). A subscription model is one whose adapter
+  says so (`on_subscription`: `codex-oauth` always, the CLI engines by
+  `CLAUDE_CLI_SUBSCRIPTION` and `CODEX_CLI_SUBSCRIPTION`, both true by
+  default) and whose row has neither a price nor a `cost_factor` written on it.
+  Local means all four of: served from an `internal` connection,
   every rate zero with a confirmed origin, priced per request, no
   `cost_factor`. A zero-priced row of an outside provider is not one: the
   provider may name a sum of its own for the run, and that sum is booked.
@@ -907,7 +912,7 @@ of the project's `cost_rub` over rows whose source is real money (`computed`,
   and when it holds one that is switched off the answer is about the provider.
 - A pinned id that the project also holds as a local row is served from that
   row, the way an inside row is taken for a perimeter-only project.
-- `limit_rub = 0` is a project that may only use free models.
+- `limit_rub = 0` is a project that may only use local and subscription models.
 - The built-in `console` project has no limit and cannot be given one.
 - A `limit_exceeded` refusal is logged like any other failure and is not sent
   to the operator's channels: the threshold notice below already said it, once.
@@ -928,9 +933,27 @@ sends, once:
 With no SMTP server or no address the letter is skipped and the operator's
 notice says so.
 
+**Summary letters (55).** `projects.report_every` is `day`, `week` or empty
+(the default: no letter). The letter goes to `contact_email` through the same
+SMTP server and covers the last finished UTC day or Monday-to-Sunday week:
+requests and failures, tokens, roubles, the same by model (15 busiest by cost),
+the five most frequent error codes, the month so far against the limit.
+
+- Money follows the limit's rule, so the two cannot disagree. Successful
+  requests it leaves out (a subscription, no known price) are counted apart.
+- Letters go out from 06:00 UTC; a timer looks every ten minutes. Turned on
+  later in the day, the first letter covers the last finished period at once.
+- `project_reports` holds one row per project, pace and period: a sent letter
+  is not repeated after a restart, a failed one is retried hourly, five times.
+- A live project is written to even when it made no request. A suspended,
+  closed or expired one only when the period has some; a project created after
+  the period never.
+- The card says when there is no mail server or no address, and what became
+  of the last letter.
+
 **What a project reads.** `get_project` / `GET /api/v1/project` add
 `limit_rub`, `spent_rub`, `limit_left_rub` (NULL without a limit),
-`period_start`, `period_end`, `alert_thresholds`. A finished run carries
+`period_start`, `period_end`, `alert_thresholds`, `report_every`. A finished run carries
 `cost_rub` next to `cost_usd` (MCP) and `cost.rub`, `cost.currency`,
 `cost.fx_rate`, `cost.fx_date` in the `Run` envelope; `cost.breakdown` is in
 `cost.currency`. `/usage` adds `confirmed_rub`, `unconfirmed_rub`,
@@ -946,8 +969,8 @@ before factors existed, and the ratio is left derivable on purpose.
 
 | Endpoint (operator only) | Does |
 |---|---|
-| `POST /projects`, `PATCH /projects/{id}` | accept `limit_rub` (number or null) and `alert_thresholds` (list of whole per cents, 1 to 100) |
-| `GET /projects`, `GET /projects/{id}` | `spend` = `{limit_rub, spent_rub, limit_left_rub, period_start, period_end}`; the card also lists `unfactored`, the granted pairs whose spend cannot reach the limit (a `RUB` connection, no factor on the row or the connection, no `caps_price`, no confirmed price) |
+| `POST /projects`, `PATCH /projects/{id}` | accept `limit_rub` (number or null), `alert_thresholds` (list of whole per cents, 1 to 100) and `report_every` (`day`, `week` or null) |
+| `GET /projects`, `GET /projects/{id}` | `spend` = `{limit_rub, spent_rub, limit_left_rub, period_start, period_end}`; the card also lists `unfactored`, the granted pairs whose spend cannot reach the limit (a `RUB` connection, no factor on the row or the connection, no `caps_price`, no confirmed price), `report` = `{letters, last}` (is there a mail server, the last summary letter) and `openai_models`, the names the project writes in `model` on `/v1` |
 | `POST /registry/providers`, `PATCH /registry/providers/{id}` | accept `currency`, `cost_factor` and `caps_price` (positive number or null) on an `openai-compat` row |
 | `PATCH /registry/models/{provider}/{model}` | accepts `cost_factor` (positive number; null clears) |
 | `GET /fx` | the rate in force today, its date and source, how old it is, the last failed read, the last 30 rows |
@@ -955,7 +978,8 @@ before factors existed, and the ratio is left derivable on purpose.
 | `POST /fx/refresh` | read the feed now; answers the row or the failure |
 
 Console: «Проекты» shows spent and limit in the list and has «Лимит в месяц,
-₽» and «Пороги писем, %» on the card; «Подключения» has «Валюта» and
+₽», «Пороги писем, %», «Сводка на почту» and «Подключение» (the `/v1` address
+and a `curl` example with a granted model) on the card; «Подключения» has «Валюта» and
 «Множитель» on an editable row and the rate with «Обновить» and a field for a
 manual value; a model card has «Множитель к сумме поставщика»; the journal
 shows roubles beside dollars; «Приглашения» has «Лимит в месяц при одобрении».
@@ -1951,7 +1975,8 @@ router_mcp/
                        feed, manual value)
   projects/            service (projects, tokens, the grant), invites (one-time
                        links, the application, the thread, approval), limits
-                       (the month's spend against `limit_rub`, thresholds)
+                       (the month's spend against `limit_rub`, thresholds),
+                       reports (the daily or weekly summary letter)
   storage/database.py  aiosqlite schema + CRUD + logging + usage; projects and
                        invites are mixins beside it
   blobs/store.py       on-disk blob store
@@ -2038,7 +2063,8 @@ everything.
   programs call (`/mcp`, `/api/`) that answer is the error envelope with the
   code `too_many_requests` and `Retry-After: 1`, written in the template; the
   sign-in page and the invitation page get nginx's plain page. Invitation
-  paths take a body of 64 KB. Elsewhere a body may be 50 MB whether or not the
+  paths take a body of 64 KB. `/blobs/` has a counter of its own, `mr_files`
+  (50 r/s, burst 200): a page of previews must not use up what the API lives on. Elsewhere a body may be 50 MB whether or not the
   caller has access: nginx cannot tell a real token from a made-up one, so
   the limits are what bounds it. Addresses that share an origin share the
   numbers; they are meant to be raised if honest traffic meets a 429.

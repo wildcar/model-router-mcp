@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS projects (
     limit_rub REAL,
     -- Per cent of the limit at which a letter goes out, comma-joined.
     alert_thresholds TEXT NOT NULL DEFAULT '80,100',
+    -- How often the contact address gets a summary: 'day', 'week', '' = never.
+    report_every TEXT NOT NULL DEFAULT '',
     -- A trial ends on a date; NULL means never.
     expires_at DATETIME,
     -- What a provider is told when it asks who the application is.
@@ -84,10 +86,23 @@ CREATE TABLE IF NOT EXISTS project_alerts (
     sent_at DATETIME NOT NULL,
     PRIMARY KEY (project_id, period, threshold, limit_rub)
 );
+
+-- Summary letters (projects/reports). `sent_at` NULL: tried and not delivered.
+CREATE TABLE IF NOT EXISTS project_reports (
+    project_id TEXT NOT NULL,
+    every TEXT NOT NULL,             -- day | week
+    period_start TEXT NOT NULL,      -- YYYY-MM-DD
+    attempts INTEGER NOT NULL,
+    attempted_at DATETIME NOT NULL,
+    sent_at DATETIME,
+    error TEXT,
+    PRIMARY KEY (project_id, every, period_start)
+);
 """
 
 
 DEFAULT_ALERT_THRESHOLDS = "80,100"
+REPORT_PACES = ("day", "week")
 
 
 def _now() -> str:
@@ -118,6 +133,7 @@ class ProjectRecord:
     app_name: str | None = None
     limit_rub: float | None = None
     alert_thresholds: str = DEFAULT_ALERT_THRESHOLDS
+    report_every: str | None = None  # "day" | "week" | None
 
     def problem(self, now: datetime | None = None) -> str | None:
         """Why this project may not call right now, or None when it may."""
@@ -142,6 +158,7 @@ class ProjectRecord:
             "perimeter_only": self.perimeter_only,
             "limit_rub": self.limit_rub,
             "alert_thresholds": parse_thresholds(self.alert_thresholds),
+            "report_every": self.report_every,
             "expires_at": self.expires_at,
             "app_url": self.app_url,
             "app_name": self.app_name,
@@ -170,6 +187,7 @@ def _project(row) -> ProjectRecord:
             if row["alert_thresholds"] is not None
             else DEFAULT_ALERT_THRESHOLDS
         ),
+        report_every=row["report_every"] or None,
     )
 
 
@@ -178,7 +196,7 @@ _TOKEN_COLUMNS = "id, project_id, prefix, label, created_at, last_used_at, revok
 _PATCHABLE_PROJECT_COLUMNS = frozenset(
     {
         "name", "contact_email", "status", "expires_at", "app_url", "app_name",
-        "perimeter_only", "limit_rub", "alert_thresholds",
+        "perimeter_only", "limit_rub", "alert_thresholds", "report_every",
     }
 )
 
@@ -212,6 +230,7 @@ class ProjectTables:
         perimeter_only: bool = False,
         limit_rub: float | None = None,
         alert_thresholds: str = DEFAULT_ALERT_THRESHOLDS,
+        report_every: str = "",
     ) -> ProjectRecord | None:
         """Insert a project. None when the id is taken."""
         conn = await self._get_conn()
@@ -219,11 +238,13 @@ class ProjectTables:
             cur = await conn.execute(
                 "INSERT OR IGNORE INTO projects "
                 "(id, name, contact_email, status, all_models, perimeter_only, "
-                " expires_at, app_url, app_name, limit_rub, alert_thresholds, created_at) "
-                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?)",
+                " expires_at, app_url, app_name, limit_rub, alert_thresholds, "
+                " report_every, created_at) "
+                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project_id, name, contact_email, 1 if perimeter_only else 0,
-                    expires_at, app_url, app_name, limit_rub, alert_thresholds, _now(),
+                    expires_at, app_url, app_name, limit_rub, alert_thresholds,
+                    report_every, _now(),
                 ),
             )
             await conn.commit()
@@ -301,6 +322,89 @@ class ProjectTables:
             (project_id, period),
         )
         return [dict(r) for r in rows]
+
+    # --- summary letters ----------------------------------------------------
+    async def list_report_projects(self) -> list[ProjectRecord]:
+        """Projects that asked for a summary and have an address to send it to."""
+        rows = await self._fetchall(
+            "SELECT * FROM projects WHERE report_every != '' "
+            "AND COALESCE(contact_email, '') != '' ORDER BY id"
+        )
+        return [_project(r) for r in rows]
+
+    async def get_project_report(
+        self, project_id: str, every: str, period_start: str
+    ) -> dict[str, Any] | None:
+        row = await self._fetchone(
+            "SELECT * FROM project_reports "
+            "WHERE project_id = ? AND every = ? AND period_start = ?",
+            (project_id, every, period_start),
+        )
+        return dict(row) if row is not None else None
+
+    async def last_project_report(self, project_id: str) -> dict[str, Any] | None:
+        row = await self._fetchone(
+            "SELECT every, period_start, attempts, attempted_at, sent_at, error "
+            "FROM project_reports WHERE project_id = ? ORDER BY attempted_at DESC LIMIT 1",
+            (project_id,),
+        )
+        return dict(row) if row is not None else None
+
+    async def record_project_report(
+        self, project_id: str, every: str, period_start: str, *, at: str, error: str | None
+    ) -> None:
+        """Note one attempt: delivered when there is no `error`."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            await conn.execute(
+                "INSERT INTO project_reports "
+                "(project_id, every, period_start, attempts, attempted_at, sent_at, error) "
+                "VALUES (?, ?, ?, 1, ?, ?, ?) "
+                "ON CONFLICT(project_id, every, period_start) DO UPDATE SET "
+                "attempts = attempts + 1, attempted_at = excluded.attempted_at, "
+                "sent_at = excluded.sent_at, error = excluded.error",
+                (project_id, every, period_start, at, None if error else at, error),
+            )
+            await conn.commit()
+
+    async def project_report_summary(
+        self, project_id: str, start: str, end: str
+    ) -> dict[str, Any]:
+        """The project's finished rows in [start, end), by model and by error.
+
+        Money by the rule of the limit (`LIMIT_SOURCES`), so the letter and the
+        limit cannot disagree. `uncounted` is the successful rows it leaves out.
+        """
+        money = ", ".join(f"'{s}'" for s in self.LIMIT_SOURCES)
+        where = "project_id = ? AND created_at >= ? AND created_at < ? AND status != 'running'"
+        params = (project_id, start, end)
+        rows = await self._fetchall(
+            f"""
+            SELECT model_id, COUNT(*) AS requests,
+                   SUM(CASE WHEN status = 'ok' THEN 0 ELSE 1 END) AS failed,
+                   COALESCE(SUM(total_tokens), 0) AS tokens,
+                   COALESCE(SUM(CASE WHEN cost_source IN ({money}) THEN cost_rub END), 0)
+                       AS cost_rub,
+                   SUM(CASE WHEN status = 'ok' AND (cost_source NOT IN ({money})
+                                 OR cost_rub IS NULL) THEN 1 ELSE 0 END) AS uncounted
+            FROM request_logs WHERE {where}
+            GROUP BY model_id ORDER BY cost_rub DESC, requests DESC, model_id
+            """,
+            params,
+        )
+        errors = await self._fetchall(
+            f"""
+            SELECT COALESCE(error_code, status) AS code, COUNT(*) AS requests
+            FROM request_logs WHERE {where} AND status != 'ok'
+            GROUP BY code ORDER BY requests DESC, code
+            """,
+            params,
+        )
+        models = [dict(r) for r in rows]
+        return {
+            key: sum(m[key] for m in models)
+            for key in ("requests", "failed", "tokens", "cost_rub", "uncounted")
+        } | {"models": models, "errors": [dict(r) for r in errors]}
 
     # --- tokens -----------------------------------------------------------
     async def create_project_token(

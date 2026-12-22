@@ -147,6 +147,10 @@ the `@too_many_requests` location with its `error_page 429` lines, which make
 the refusal a JSON error for programs; and the four new locations (`= /login`,
 `/invite/`, `/api/v1/invite/`, `/api/`).
 
+Stored files (since 2026-12-22): `location /blobs/` with a counter of its own,
+`mr_files` (50 a second, 200 at once). On a live config port the
+`limit_req_zone ... zone=mr_files` line and the location block by hand.
+
 The OpenAI-compatible API (since 2026-12-21, ADR-0013): the template has a
 `location /v1/` with the `mr_calls` limit, `proxy_buffering off` and the 3600s
 timeouts of `/mcp`. A live config without it still serves `/v1` through

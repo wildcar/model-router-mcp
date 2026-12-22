@@ -132,6 +132,8 @@ class CodexOAuthAdapter(ProviderAdapter):
     # No `image-to-image`: this backend cannot change a picture it is given, and
     # that absence is the whole point of declaring tasks rather than media.
     supported_tasks = {Task.TEXT_TO_TEXT, Task.IMAGE_TO_TEXT, Task.TEXT_TO_IMAGE}
+    # Signed in as a ChatGPT account, never with an API key.
+    on_subscription = True
     # `web_search` asks for the native Responses search tool — the same thing
     # `codex exec --search` turns on. No plugin ladder here (that is OpenRouter
     # mechanics): either the backend runs the tool or the request fails loudly.
