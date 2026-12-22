@@ -865,11 +865,14 @@ units.
 - `fx_rate` / `fx_date` are the rate used and the day it was set for. With no
   rate known at all `cost_rub` of a dollar row is NULL and `cost_usd` of a
   rouble row is 0; «Обзор» lists that as work to do;
-- a failed run the provider metered is priced like an answered one: an
-  `openai-compat` chat that ended with `response_truncated`, `content_filter`
-  or `empty_response` and carried `usage` keeps its tokens and its cost on the
-  error row, and counts against the limit. Other failures cost nothing, or
-  stay `cost_unknown`;
+- a failed run the provider charged for keeps its tokens and its cost on the
+  error row and counts against the limit: an answer that ended with
+  `response_truncated`, `content_filter` or `empty_response` and carried
+  `usage`. `openai-compat`, `deepseek` and `anthropic-api` price it like an
+  answered run; `openrouter` books `usage.cost`, the sum it charged, and
+  nothing without one. A Claude refusal before any output is booked only in
+  the categories Anthropic bills (`BILLED_REFUSALS`). Other failures cost
+  nothing, or stay `cost_unknown`;
 - `unpriced`, `cost_unknown` and other failed rows carry no `cost_rub`: a gap is not
   a zero. Rows written before this wave have none either, nothing is
   backfilled.

@@ -47,6 +47,10 @@ def _int(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
 
+# Refusal categories charged even when the model wrote nothing (2026-12-22):
+# https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/pricing
+BILLED_REFUSALS = frozenset({"bio", "frontier_llm", "reasoning_extraction"})
+
 
 class ClaudeApiAdapter(RetryClientMixin, ProviderAdapter):
     name = "anthropic-api"
@@ -100,7 +104,7 @@ class ClaudeApiAdapter(RetryClientMixin, ProviderAdapter):
         except json.JSONDecodeError as exc:
             raise ProviderUnavailable("Anthropic returned invalid JSON") from exc
 
-        text, usage = self._parse(data, max_tokens=payload["max_tokens"])
+        text, usage = self._parse(data, max_tokens=payload["max_tokens"], model_id=model.model_id)
         return RouterResponse(
             task=request.task,
             provider=self.name,
@@ -184,7 +188,9 @@ class ClaudeApiAdapter(RetryClientMixin, ProviderAdapter):
         raise ProviderError("Request has neither `text` nor `messages`")
 
     @classmethod
-    def _parse(cls, data: Any, max_tokens: Any = None) -> tuple[str, Usage]:
+    def _parse(
+        cls, data: Any, max_tokens: Any = None, model_id: str = ""
+    ) -> tuple[str, Usage]:
         if not isinstance(data, dict):
             raise ProviderError("Anthropic returned an unexpected payload")
         if data.get("type") == "error":
@@ -198,16 +204,6 @@ class ClaudeApiAdapter(RetryClientMixin, ProviderAdapter):
         ]
         text = "".join(parts).strip()
         raw_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        if not text:
-            if data.get("stop_reason") == "max_tokens":
-                raise truncated_error(
-                    "Anthropic",
-                    max_tokens=max_tokens,
-                    completion_tokens=raw_usage.get("output_tokens"),
-                )
-            if data.get("stop_reason") == "refusal":
-                raise ContentFiltered("Anthropic declined to answer (stop_reason=refusal)")
-            raise EmptyResponse("Anthropic returned an empty response")
         # Anthropic reports cache reads and writes *outside* `input_tokens`,
         # unlike the OpenAI-shaped providers. Usage's contract is that
         # `prompt_tokens` is the whole prompt, so they are added back here —
@@ -226,4 +222,30 @@ class ClaudeApiAdapter(RetryClientMixin, ProviderAdapter):
             cache_write_tokens=cache_write,
             raw=raw_usage,
         )
+        if not text:
+            stop = data.get("stop_reason")
+            failure: ProviderError
+            billed = bool(raw_usage)
+            if stop == "max_tokens":
+                failure = truncated_error(
+                    "Anthropic",
+                    max_tokens=max_tokens,
+                    completion_tokens=raw_usage.get("output_tokens"),
+                )
+            elif stop == "refusal":
+                failure = ContentFiltered("Anthropic declined to answer (stop_reason=refusal)")
+                # Tokens are reported either way and no field says whether they
+                # were charged: a refusal before any output is free except in
+                # the categories below.
+                details = data.get("stop_details")
+                category = details.get("category") if isinstance(details, dict) else None
+                billed = billed and (bool(blocks) or category in BILLED_REFUSALS)
+            else:
+                failure = EmptyResponse("Anthropic returned an empty response")
+            if billed:
+                failure.spent = RouterResponse(
+                    task=Task.TEXT_TO_TEXT, provider=cls.name, model_id=model_id,
+                    usage=usage, raw_meta={"stop_reason": stop},
+                )
+            raise failure
         return text, usage

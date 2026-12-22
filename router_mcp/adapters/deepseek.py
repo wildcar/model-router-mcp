@@ -74,7 +74,9 @@ class DeepSeekAdapter(RetryClientMixin, ProviderAdapter):
         except json.JSONDecodeError as exc:
             raise ProviderUnavailable("DeepSeek returned invalid JSON") from exc
 
-        text, usage = self._parse(data, max_tokens=payload.get("max_tokens"))
+        text, usage = self._parse(
+            data, max_tokens=payload.get("max_tokens"), model_id=model.model_id
+        )
         return RouterResponse(
             task=Task.TEXT_TO_TEXT,
             provider=self.name,
@@ -128,7 +130,9 @@ class DeepSeekAdapter(RetryClientMixin, ProviderAdapter):
         return choices[0].get("finish_reason") if choices and isinstance(choices[0], dict) else None
 
     @classmethod
-    def _parse(cls, data: Any, max_tokens: Any = None) -> tuple[str, Usage]:
+    def _parse(
+        cls, data: Any, max_tokens: Any = None, model_id: str = ""
+    ) -> tuple[str, Usage]:
         if not isinstance(data, dict):
             raise ProviderError("DeepSeek returned an unexpected payload")
         choices = data.get("choices") or []
@@ -138,16 +142,6 @@ class DeepSeekAdapter(RetryClientMixin, ProviderAdapter):
         content = message.get("content")
         text = content.strip() if isinstance(content, str) else ""
         raw_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        if not text:
-            # finish_reason=length with empty content means the ceiling was hit
-            # during reasoning, not that the model had nothing to say.
-            if cls._finish_reason(data) == "length":
-                raise truncated_error(
-                    "DeepSeek",
-                    max_tokens=max_tokens,
-                    completion_tokens=raw_usage.get("completion_tokens"),
-                )
-            raise EmptyResponse("DeepSeek returned an empty response")
         # DeepSeek counts cache hits inside `prompt_tokens`
         # (hit + miss == prompt_tokens), which is the contract Usage expects, so
         # the total passes through untouched and only the split is added. A hit
@@ -162,4 +156,24 @@ class DeepSeekAdapter(RetryClientMixin, ProviderAdapter):
             reasoning_tokens=details["reasoning"],
             raw=raw_usage,
         )
+        if not text:
+            # finish_reason=length with empty content means the ceiling was hit
+            # during reasoning, not that the model had nothing to say.
+            finish = cls._finish_reason(data)
+            failure: ProviderError
+            if finish == "length":
+                failure = truncated_error(
+                    "DeepSeek",
+                    max_tokens=max_tokens,
+                    completion_tokens=raw_usage.get("completion_tokens"),
+                )
+            else:
+                failure = EmptyResponse("DeepSeek returned an empty response")
+            if raw_usage:
+                # Billed by the token, whether or not any of them were an answer.
+                failure.spent = RouterResponse(
+                    task=Task.TEXT_TO_TEXT, provider=cls.name, model_id=model_id,
+                    usage=usage, raw_meta={"finish_reason": finish},
+                )
+            raise failure
         return text, usage

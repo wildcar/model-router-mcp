@@ -674,8 +674,11 @@ live requests that returned the debit itself:
 - **A failed run that was charged is booked** (owner, the same day). An answer
   that is metered and unusable (`response_truncated`, `content_filter`,
   `empty_response`) keeps its tokens and cost on the error row and counts
-  against the limit. `openai-compat` only so far; a stream cut in the middle
-  has no closing usage and stays `cost_unknown`.
+  against the limit. The same holds for OpenRouter (the sum it names in
+  `usage.cost`, since it does not charge for every empty answer), DeepSeek and
+  Claude API (by tokens; a Claude refusal before any output only in the
+  categories Anthropic bills). A stream cut in the middle has no closing usage
+  and stays `cost_unknown`.
 
 ## Consequences
 

@@ -317,26 +317,6 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
         image_urls = self._collect_image_outputs(choice0) + self._collect_image_outputs(content)
         image_urls = list(dict.fromkeys(u for u in image_urls if u))
 
-        if not text and not image_urls:
-            usage_block = data.get("usage") if isinstance(data, dict) else None
-            if choice0.get("finish_reason") == "length":
-                raise truncated_error(
-                    f"OpenRouter model {model.model_id}",
-                    max_tokens=payload.get("max_tokens"),
-                    completion_tokens=(usage_block or {}).get("completion_tokens"),
-                )
-            if choice0.get("finish_reason") == "content_filter":
-                raise ContentFiltered(
-                    f"OpenRouter model {model.model_id} withheld the answer "
-                    "(finish_reason=content_filter)"
-                )
-            logger.warning(
-                "OpenRouter parse miss model=%s sample=%s",
-                model.model_id,
-                json.dumps(choice0 or data, ensure_ascii=False)[:600],
-            )
-            raise EmptyResponse("Model returned an empty response")
-
         attachments = [Attachment(kind="image", mime="image/png", url=u) for u in image_urls]
         served_by = data.get("provider") if isinstance(data, dict) else None
         if served_by:
@@ -363,7 +343,7 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
             # that by noticing the answer cites nothing.
             raw_meta["web_search"] = True
             raw_meta["web_search_mode"] = search_mode
-        return RouterResponse(
+        result = RouterResponse(
             task=request.task,
             provider=self.name,
             model_id=model.model_id,
@@ -373,6 +353,29 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
             raw_meta=raw_meta,
             cost_override_usd=self._image_cost_override(request, provider_cost),
         )
+        if not text and not image_urls:
+            finish = choice0.get("finish_reason")
+            failure: ProviderError
+            if finish == "length":
+                failure = truncated_error(
+                    f"OpenRouter model {model.model_id}",
+                    max_tokens=payload.get("max_tokens"),
+                    completion_tokens=usage.completion_tokens,
+                )
+            elif finish == "content_filter":
+                failure = ContentFiltered(
+                    f"OpenRouter model {model.model_id} withheld the answer "
+                    "(finish_reason=content_filter)"
+                )
+            else:
+                logger.warning(
+                    "OpenRouter parse miss model=%s sample=%s",
+                    model.model_id,
+                    json.dumps(choice0 or data, ensure_ascii=False)[:600],
+                )
+                failure = EmptyResponse("Model returned an empty response")
+            raise self._charged(failure, result, provider_cost)
+        return result
 
     async def _generate_image(
         self, request: RouterRequest, model: RegistryModel
@@ -430,14 +433,6 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
                 )
             elif isinstance(item.get("url"), str) and item["url"].strip():
                 attachments.append(Attachment(kind="image", mime=mime, url=item["url"]))
-        if not attachments:
-            logger.warning(
-                "OpenRouter /images parse miss model=%s sample=%s",
-                model.model_id,
-                json.dumps(data, ensure_ascii=False)[:600],
-            )
-            raise EmptyResponse("Model returned an empty response")
-
         raw_usage = data.get("usage") if isinstance(data, dict) else None
         raw_usage = raw_usage if isinstance(raw_usage, dict) else {}
         usage = Usage(
@@ -448,7 +443,7 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
             raw=raw_usage,
         )
         provider_cost = self._reported_cost(raw_usage)
-        return RouterResponse(
+        result = RouterResponse(
             task=request.task,
             provider=self.name,
             model_id=model.model_id,
@@ -461,6 +456,16 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
             },
             cost_override_usd=self._image_cost_override(request, provider_cost),
         )
+        if not attachments:
+            logger.warning(
+                "OpenRouter /images parse miss model=%s sample=%s",
+                model.model_id,
+                json.dumps(data, ensure_ascii=False)[:600],
+            )
+            raise self._charged(
+                EmptyResponse("Model returned an empty response"), result, provider_cost
+            )
+        return result
 
     async def _decide(self, request: RouterRequest, model: RegistryModel) -> RouterResponse:
         """POST /systemone: typed questions about a state, probabilities back.
@@ -928,6 +933,21 @@ class OpenRouterAdapter(RetryClientMixin, ProviderAdapter):
             return float(value) if value is not None else None
         except (TypeError, ValueError):
             return None
+
+    @staticmethod
+    def _charged(
+        failure: ProviderError, result: RouterResponse, provider_cost: float | None
+    ) -> ProviderError:
+        """The failure, carrying what the account was charged for it.
+
+        Only the sum OpenRouter names, for text as well: some answers with
+        nothing in them are not charged, and the registry's arithmetic on their
+        tokens would invent an expense. No sum, no cost.
+        """
+        if provider_cost is not None and provider_cost >= 0:
+            result.cost_override_usd = provider_cost
+            failure.spent = result
+        return failure
 
     @staticmethod
     def _image_cost_override(
