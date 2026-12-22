@@ -505,9 +505,13 @@ function threadBlock(invite) {
     },
   }));
   block.appendChild(actions);
-  block.appendChild(el('div',
-    'Заявитель читает ответ, когда снова открывает ссылку. Роутер сам ему не пишет.',
-    { className: 'under' }));
+  const { server, to } = card.letters || {};
+  block.appendChild(el('div', server && to
+    ? `Заявитель прочитает ответ по ссылке и получит письмом на ${to}. О решении роутер `
+      + 'напишет туда же. Самой ссылки и токена в письмах нет.'
+    : `Заявитель прочитает ответ, когда снова откроет ссылку. Письма не будет: ${server
+      ? 'почта в заявке не указана' : 'почтовый сервер не настроен'}.`,
+  { className: 'under', id: 'letters' }));
   return block;
 }
 

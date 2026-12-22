@@ -45,6 +45,7 @@ from router_mcp.web.auth import (
 )
 from router_mcp.web.brake import Brake
 from router_mcp.web.discovery import discovery_router
+from router_mcp.web.requests import requests_router
 from router_mcp.web.invites import invite_admin_router, invite_router, mask_code
 from router_mcp.web.openai_api import openai_router
 from router_mcp.web.pages import pages_router
@@ -330,6 +331,10 @@ async def report_loop(core, interval_seconds: int = REPORT_CHECK_SECONDS) -> Non
             await core.reports.send_due()
         except Exception:  # pragma: no cover - the timer must survive anything
             logger.warning("Summary letters failed", exc_info=True)
+        try:
+            await core.letters.remind_expiring()
+        except Exception:  # pragma: no cover - the timer must survive anything
+            logger.warning("Expiry letters failed", exc_info=True)
         await asyncio.sleep(interval_seconds)
 
 
@@ -469,6 +474,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router, prefix="/api/v1")
     app.include_router(api_router, prefix="/api", include_in_schema=False)
     app.include_router(invite_admin_router, prefix="/api/v1")
+    app.include_router(requests_router, prefix="/api/v1")
     app.include_router(invite_router)
     # The OpenAI-shaped door (ADR-0013): the same router behind other names.
     app.include_router(openai_router)

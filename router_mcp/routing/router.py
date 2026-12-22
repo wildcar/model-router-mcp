@@ -722,6 +722,7 @@ class ModelRouter:
                 "period_end": budget.period.last_day,
                 "resets_at": budget.period.next_start,
                 "see": "get_project",
+                "ask": "request_change",
             },
         )
 
@@ -789,7 +790,8 @@ class ModelRouter:
             f"{what}; ask the operator",
             model_id=model_id,
             # `get_project` lists what the project does hold.
-            hint={"kind": "not_granted", "project": project, "see": "get_project"},
+            hint={"kind": "not_granted", "project": project, "see": "get_project",
+                  "ask": "request_change"},
         )
 
     @staticmethod
@@ -813,7 +815,8 @@ class ModelRouter:
             f"{what}; ask the operator",
             provider=provider,
             model_id=model_id,
-            hint={"kind": "outside_perimeter", "project": project, "see": "get_project"},
+            hint={"kind": "outside_perimeter", "project": project, "see": "get_project",
+                  "ask": "request_change"},
         )
 
     async def _grant_covers(

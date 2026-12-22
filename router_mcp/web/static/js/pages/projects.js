@@ -25,6 +25,13 @@ const STATUS_WORDS = {
   suspended: ['приостановлен', 'warn'],
   closed: ['закрыт', 'muted'],
 };
+const REQUEST_WORDS = {
+  open: 'ждёт решения',
+  approved: 'одобрена',
+  changed: 'одобрена с изменениями',
+  rejected: 'отклонена',
+  withdrawn: 'отозвана проектом',
+};
 const SOURCE_WORDS = { app: 'приложение', client_id: 'метка клиента' };
 // How many registry rows the search shows at once. More than this is a sign
 // to type another letter, not a list to scroll.
@@ -176,7 +183,7 @@ function recordBlock(project) {
 
   const second = el('div', undefined, { className: 'row fields' });
   second.appendChild(field('Почта для связи', email,
-    'На этот адрес будут приходить письма о заявках и о лимите.'));
+    'На этот адрес приходят письма о заявках, токенах, лимите и конце срока.'));
   if (!builtIn) {
     second.appendChild(field('Действует до', expires,
       'Пусто: без срока. Для пробного проекта укажите последний день.'));
@@ -664,6 +671,56 @@ function modelsBlock(project) {
   return block;
 }
 
+// How the grant and the limit came to be what they are: requests of the
+// project, changes made on this card, and the invitation it started with.
+function historyBlock() {
+  const block = el('fieldset', undefined, { className: 'block', id: 'history' });
+  block.appendChild(el('legend', 'История изменений'));
+  const items = card.requests || [];
+  const names = (models) => models.map((m) => m.model_id).join(', ');
+  const words = (change) => {
+    const parts = [];
+    if (change?.models_add?.length) parts.push(`добавлены ${names(change.models_add)}`);
+    if (change?.models_remove?.length) parts.push(`убраны ${names(change.models_remove)}`);
+    if (change && 'limit_rub' in change) {
+      parts.push(change.limit_rub === null ? 'лимит снят' : `лимит ${rub(change.limit_rub)}`);
+    }
+    return parts.join('; ');
+  };
+  if (!items.length && !card.invite) {
+    block.appendChild(el('p', 'Изменений ещё не было.', { className: 'hint' }));
+    return block;
+  }
+  const table = el('table');
+  const body = el('tbody');
+  for (const item of items) {
+    const own = item.opened_by === 'admin';
+    const done = words(item.granted);
+    const text = own ? done : `${REQUEST_WORDS[item.status] || item.status}${done ? `: ${done}` : ''}`;
+    const tr = row([when(item.resolved_at || item.created_at)]);
+    const source = el('td');
+    source.appendChild(own
+      ? el('span', item.resolved_by || 'администратор', { className: 'muted' })
+      : el('a', `заявка №${item.id}`, { href: `/requests?request=${item.id}` }));
+    tr.appendChild(source);
+    tr.appendChild(el('td', text));
+    body.appendChild(tr);
+  }
+  if (card.invite) {
+    const tr = row([when(card.invite.resolved_at || card.invite.created_at)]);
+    const source = el('td');
+    source.appendChild(el('a', `приглашение №${card.invite.id}`,
+      { href: `/invites?invite=${card.invite.id}` }));
+    tr.appendChild(source);
+    const first = card.invite.resolution?.models || [];
+    tr.appendChild(el('td', `проект создан, моделей: ${first.length}`));
+    body.appendChild(tr);
+  }
+  table.appendChild(body);
+  block.appendChild(table);
+  return block;
+}
+
 function oldRowsBlock(project) {
   if (!unassigned.length) return null;
   const block = el('fieldset', undefined, { className: 'block' });
@@ -732,6 +789,7 @@ function renderCard() {
     host.appendChild(connectBlock());
     host.appendChild(modelsBlock(project));
   }
+  if (!project.all_models) host.appendChild(historyBlock());
   const old = oldRowsBlock(project);
   if (old) host.appendChild(old);
 }

@@ -131,15 +131,27 @@ live; that one arrives with a later wave.
 None of these except `provider_busy` is an outage of the router. A client that
 pages someone on "router down" must tell them apart.
 
-## Asking for a change (wave E)
+## Asking for a change
 
-Until wave E a change of models goes to the operator by whatever channel you
-already use. With it, through the same token: MCP tools `request_change`,
-`list_requests`, `get_request`, `reply_request`, mirrored under
-`/api/v1/project`, and `get_project` grows the limit and what is spent. A
-client that shows a model picker should read `get_project` instead of keeping
-its own copy. Answers to a request will also arrive at the project's contact
-address.
+Through the same token: MCP tools `request_change`, `list_requests`,
+`get_request`, `reply_request`, `withdraw_request`, mirrored under
+`/api/v1/project/requests`.
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  https://<router>/api/v1/project/requests \
+  -d '{"kind": "models", "models_add": [{"provider": "bothub", "model_id": "gpt-4.1-mini"}], "message": "summaries of letters"}'
+```
+
+`kind` is `models`, `limit` (`limit_rub`, null for no limit) or `message` (a
+question in words, when you do not know the model's name). A person decides, so
+do not poll in a loop: read `get_request` later. `status: "changed"` means
+approved with edits, compare `granted` with `asked`. Decisions also arrive at
+the project's contact address. A program must not open requests on its own
+because it met a `model_not_allowed`: that is for the person who runs it.
+
+A client that shows a model picker should read `get_project` instead of keeping
+its own copy.
 
 ## Per client
 

@@ -212,7 +212,7 @@
           <textarea name="text" rows="3" maxlength="4000" required></textarea>
         </label>
         <div class="row"><button type="submit">Написать</button></div>
-        <p class="hint">Ответ появится здесь. Сервис сам никому не пишет: загляните на эту страницу позже.</p>
+        <p class="hint">Ответ появится здесь.{% if mail %} Сервис пришлёт его и на почту из заявки, но без этой ссылки: сохраните её.{% else %} Писем сервис не шлёт: загляните на эту страницу позже.{% endif %}</p>
       </form>
       {% endif %}
     </section>

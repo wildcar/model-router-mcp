@@ -114,7 +114,8 @@ async def get_project() -> dict[str, Any]:
     Call it first with a new token: it answers whether the token works. `models`
     is the grant as (provider, model_id) pairs with the tasks each can do; a
     model missing here answers `model_not_allowed`, and getting it added is a
-    request to the operator, not a fault of the router.
+    request to the operator (`request_change`), not a fault of the router.
+    `open_requests` lists what the project asked for and is not decided yet.
 
     `limit_rub` is what the project may spend in a calendar month (UTC), in
     roubles; null means no limit. `spent_rub` is the month so far and
@@ -123,6 +124,80 @@ async def get_project() -> dict[str, Any]:
     models served inside the installation keep answering.
     """
     return await get_core().projects.describe(require_caller())
+
+
+@mcp.tool()
+async def request_change(
+    kind: str,
+    models_add: list[dict[str, str]] | None = None,
+    models_remove: list[dict[str, str]] | None = None,
+    limit_rub: float | None = None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    """Ask the operator of this router to change what the calling project may use.
+
+    One request asks for one thing, named by `kind`:
+
+      `models`  — `models_add` and/or `models_remove`, lists of
+                  {"provider": ..., "model_id": ...}. Models to remove must be in
+                  the project's grant (`get_project`).
+      `limit`   — `limit_rub`, the wished monthly limit in roubles; leaving it
+                  out asks for no limit at all.
+      `message` — a question or a wish in words. Use it when you do not know
+                  the model's exact name: say what the task is.
+
+    `message` may accompany any kind; say why, it is a person who decides.
+    Nothing changes until the operator approves, which takes hours rather than
+    seconds: do not wait in a loop. Read the decision later with `get_request`;
+    it is also mailed to the project's contact address. Ask on behalf of the
+    person you work for, not on your own.
+    """
+    core = get_core()
+    request = await core.requests.create(
+        require_caller(), kind, models_add=models_add, models_remove=models_remove,
+        limit_rub=limit_rub, message=message,
+    )
+    return await core.requests.project_view(request)
+
+
+@mcp.tool()
+async def list_requests() -> list[dict[str, Any]]:
+    """The calling project's requests, open ones first, then newest first, with
+    the changes the operator made without being asked (`opened_by` "operator").
+
+    `status` is `open`, `approved`, `changed` (approved with the operator's
+    edits: compare `granted` with `asked`), `rejected` or `withdrawn`.
+    `waiting_for` "project" means the operator asked something: read it with
+    `get_request` and answer with `reply_request`.
+    """
+    return await get_core().requests.list_own(require_caller())
+
+
+@mcp.tool()
+async def get_request(request_id: int) -> dict[str, Any]:
+    """One request of the calling project with its thread of messages."""
+    core = get_core()
+    return await core.requests.project_view(
+        await core.requests.own(require_caller(), request_id)
+    )
+
+
+@mcp.tool()
+async def reply_request(request_id: int, text: str) -> dict[str, Any]:
+    """Write to the operator in the thread of an open request."""
+    core = get_core()
+    return await core.requests.project_view(
+        await core.requests.write(require_caller(), request_id, text)
+    )
+
+
+@mcp.tool()
+async def withdraw_request(request_id: int) -> dict[str, Any]:
+    """Take back an open request that is no longer needed."""
+    core = get_core()
+    return await core.requests.project_view(
+        await core.requests.withdraw(require_caller(), request_id)
+    )
 
 
 @mcp.tool()

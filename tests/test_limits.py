@@ -351,6 +351,7 @@ async def test_a_spent_limit_refuses_a_paid_model_before_any_call(tmp_path):
         "kind": "limit_exceeded", "project": "tight", "limit_rub": 1.4,
         "spent_rub": pytest.approx(2.4), "period_end": period.last_day,
         "resets_at": period.next_start, "see": "get_project",
+        "ask": "request_change",
     }
     row = await _last_row(db)
     assert (row["status"], row["error_code"]) == ("error", "limit_exceeded")

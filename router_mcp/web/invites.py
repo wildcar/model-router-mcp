@@ -378,6 +378,8 @@ async def _page(
                 for m in await core.invites.offered_models(invite)
             ],
             "messages": messages,
+            # Whether an answer also goes out by mail.
+            "mail": core.notifier is not None and core.notifier.writes_letters,
             "error": error,
             "token": token,
             "base": base,

@@ -1887,6 +1887,22 @@ async def _project_card(project_id: str) -> dict[str, Any]:
         "outside_providers": sorted(await core.db.get_external_provider_ids()),
         # What its rows in the log ran on: the list a grant is filled from.
         "log_models": await core.db.project_log_pairs(project_id),
+        # How the grant came to be what it is: the project's requests and the
+        # changes made on this card, newest first, and the invitation it all
+        # started with.
+        "requests": await core.requests.list(project_id=project_id),
+        "invite": await _invite_line(project_id),
+    }
+
+
+async def _invite_line(project_id: str) -> dict[str, Any] | None:
+    invite = await get_core().db.get_project_invite(project_id)
+    if invite is None:
+        return None
+    return {
+        "id": invite.id, "created_at": invite.created_at,
+        "resolved_at": invite.resolved_at, "resolved_by": invite.resolved_by,
+        "resolution": invite.resolution,
     }
 
 
@@ -1982,7 +1998,10 @@ async def api_patch_project(project_id: str, body: ProjectPatch) -> dict[str, An
     fields = {name: getattr(body, name) for name in body.model_fields_set}
     if not fields:
         raise BadRequest("Nothing to update")
-    await get_core().projects.update(project_id, fields)
+    caller = require_caller()
+    await get_core().projects.update(
+        project_id, fields, by=caller.user or caller.project_id
+    )
     return await _project_card(project_id)
 
 
@@ -2009,7 +2028,7 @@ async def api_set_project_models(project_id: str, body: GrantBody) -> dict[str, 
     ]
     caller = require_caller()
     await get_core().projects.set_models(
-        project_id, pairs, granted_by=caller.user or caller.project_id
+        project_id, pairs, granted_by=caller.user or caller.project_id, record=True
     )
     return await _project_card(project_id)
 

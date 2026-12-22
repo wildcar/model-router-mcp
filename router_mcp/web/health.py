@@ -197,6 +197,10 @@ async def summary(core, started_at: float) -> dict[str, Any]:
     waiting = await core.invites.waiting() if core.invites is not None else 0
     if waiting:
         work.append({"text": f"Приглашения ждут ответа: {waiting}", "href": "/invites"})
+    # A project asked for something with its token and nobody answered yet.
+    asked = await core.db.count_waiting_requests()
+    if asked:
+        work.append({"text": f"Заявки проектов ждут ответа: {asked}", "href": "/requests"})
     # Roubles need a rate, and a limit needs roubles. Said only where it
     # matters: a project has a limit, or a connection prices in roubles.
     work.extend(await _fx_work(core, providers))

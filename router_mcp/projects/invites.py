@@ -19,13 +19,16 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from router_mcp.domain.errors import BadRequest, Conflict, InviteExpired, NotFound
 from router_mcp.domain.task import Task
 from router_mcp.projects.service import PROJECT_ID_RE, ProjectService, hash_token
 from router_mcp.storage.database import Database
 from router_mcp.storage.invites import InviteRecord
+
+if TYPE_CHECKING:
+    from router_mcp.projects.letters import Letters
 
 CODE_PREFIX = "mri_"
 _CODE_RE = re.compile(r"mri_[A-Za-z0-9_-]{43}")
@@ -303,8 +306,10 @@ def _merged(application: dict[str, Any], changes: dict[str, Any]) -> dict[str, A
 
 class InviteService:
     def __init__(
-        self, db: Database, projects: ProjectService, notify: Notify | None = None
+        self, db: Database, projects: ProjectService, notify: Notify | None = None,
+        letters: "Letters | None" = None,
     ) -> None:
+        self._letters = letters
         self._db = db
         self._projects = projects
         self._notify = notify
@@ -514,7 +519,10 @@ class InviteService:
             },
         )
         await self._say(invite_id, message, by)
-        return await self.get(invite_id)
+        invite = await self.get(invite_id)
+        if self._letters is not None:
+            self._letters.invite_approved(invite, message)
+        return invite
 
     async def reject(
         self, invite_id: int, *, by: str | None = None, message: str | None = None
@@ -526,7 +534,10 @@ class InviteService:
             {"status": "rejected", "resolved_by": by, "resolved_at": _stamp(_now())},
         )
         await self._say(invite_id, message, by)
-        return await self.get(invite_id)
+        invite = await self.get(invite_id)
+        if self._letters is not None:
+            self._letters.invite_rejected(invite, message)
+        return invite
 
     async def revoke(self, invite_id: int, *, by: str | None = None) -> InviteRecord:
         """The link stops answering at all. A project already created by an
@@ -549,6 +560,8 @@ class InviteService:
             raise Conflict(f"Приглашение №{invite.id} отозвано, писать в него некому")
         if not await self._say(invite_id, text, by):
             raise BadRequest("Пустое сообщение")
+        if self._letters is not None:
+            self._letters.invite_answered(invite, text)
         return invite
 
     async def _say(self, invite_id: int, text: str | None, by: str | None) -> bool:
@@ -630,7 +643,7 @@ class InviteService:
             raise Conflict("The token was already collected at this address")
         try:
             issued = await self._projects.issue_token(
-                invite.project_id, f"приглашение №{invite.id}"
+                invite.project_id, f"приглашение №{invite.id}", announce=False
             )
         except BaseException:
             await self._db.update_invite(invite.id, {"status": "approved", "claimed_at": None})
@@ -718,6 +731,11 @@ class InviteService:
             "offered": await self.offered_models(invite, with_gone=True),
             "resolution": invite.resolution,
             "messages": messages,
+            # Whether an answer also goes out as a letter, and where to.
+            "letters": (
+                self._letters.reach(invite.application.get("contact_email"))
+                if self._letters is not None else {"server": False, "to": None}
+            ),
         }
 
     async def view(self, invite: InviteRecord, *, base: str, self_url: str) -> dict[str, Any]:

@@ -30,6 +30,7 @@ from router_mcp.domain.task import Task
 from router_mcp.registry.models import PriceSchedule, RegistryModel
 from router_mcp.storage.invites import INVITES_SCHEMA, InviteTables
 from router_mcp.storage.projects import PROJECTS_SCHEMA, ProjectTables
+from router_mcp.storage.requests import REQUESTS_SCHEMA, RequestTables
 
 
 def _now() -> str:
@@ -399,7 +400,7 @@ def _json_object(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-class Database(ProjectTables, InviteTables):
+class Database(ProjectTables, InviteTables, RequestTables):
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
@@ -608,6 +609,7 @@ class Database(ProjectTables, InviteTables):
                 """
                 + PROJECTS_SCHEMA
                 + INVITES_SCHEMA
+                + REQUESTS_SCHEMA
             )
             await conn.commit()
         await self._add_missing_columns()

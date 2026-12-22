@@ -117,7 +117,8 @@ router_mcp/
   storage/     aiosqlite Database (service_providers, registry_models, subscriptions, request_logs)
   blobs/       on-disk blob store (binary payloads)
   mcp_server/  FastMCP tools (list_models, chat, decide, generate_image, edit_image,
-               transcribe, synthesize_speech, run_cli, get_usage) + serialize
+               transcribe, synthesize_speech, run_cli, get_usage, get_project and the
+               request tools) + serialize
   web/         JSON API (/api/*), OpenAI-compatible API (/v1/*, ADR-0013),
                Jinja2 pages (/, /registry, /logs), static, /blobs
 ```

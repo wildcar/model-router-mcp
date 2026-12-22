@@ -53,6 +53,10 @@ INVITE_EVENT = "invite_event"
 # Not a failure either: a project's spend crossed a share of its monthly limit
 # (projects/limits). The operator hears it once per threshold and period.
 LIMIT_THRESHOLD = "limit_threshold"
+# A project asked for something or wrote in a request's thread (projects/requests).
+REQUEST_EVENT = "project_request"
+# A letter to a project or an applicant (projects/letters): only its outcome.
+LETTER = "letter"
 
 
 def _rub(value: float) -> str:
@@ -178,6 +182,35 @@ class Notifier:
         if self._mailer is None:
             raise NotConfigured("No SMTP server is configured (NOTIFY_SMTP_HOST)")
         await self._mailer.send_to(to, subject, lines)
+
+    def letter_later(self, to: str, subject: str, lines: list[str], *, about: str) -> None:
+        """Send a letter without making anybody wait for the mail server. Its
+        fate goes to the list of recent notices. Never raises."""
+        if self._mailer is None:
+            return
+        try:
+            failure = Failure(
+                code=LETTER, type_name="", message="", log_id=0, provider=about,
+                at=datetime.now(timezone.utc),
+            )
+            task = asyncio.get_running_loop().create_task(
+                self._deliver_letter(failure, to, subject, lines)
+            )
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        except Exception:  # pragma: no cover - a decision must never pay for this
+            logger.warning("Notifier failed to schedule a letter", exc_info=True)
+
+    async def _deliver_letter(
+        self, failure: Failure, to: str, subject: str, lines: list[str]
+    ) -> None:
+        try:
+            await self.send_letter(to, subject, lines)
+        except Exception as exc:
+            logger.warning("Letter about %s failed: %s", failure.provider, exc)
+            self._note(failure, "failed", f"{type(exc).__name__}: {exc}"[:300])
+        else:
+            self._note(failure, "sent", f"письмо на {to}")
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -380,27 +413,51 @@ class Notifier:
         link who writes fifty messages sends one. `words` is composed by the
         service and carries nothing the applicant typed.
         """
+        self._event(
+            INVITE_EVENT, f"invite-{invite_id}", event, words,
+            self.render_invite_event(invite_id, words),
+        )
+
+    def request_event(self, request_id: int, project_id: str, event: str, words: str) -> None:
+        """Called when a project opens a request or writes in one. Never raises.
+        Throttled like an invitation, per project and kind of event: a token in
+        a loop is one message, and the queue on the screen shows the rest."""
+        self._event(
+            REQUEST_EVENT, f"requests-{project_id}", event, words,
+            self.render_request_event(request_id, words), project=project_id,
+        )
+
+    def render_request_event(self, request_id: int, words: str) -> tuple[str, list[str]]:
+        lines = [f"📨 {self._service}: заявка проекта", words]
+        if self._base_url:
+            lines.append(f"Открыть: {self._base_url}/requests?request={request_id}")
+        return f"[{self._service}] заявка №{request_id}", lines
+
+    def _event(
+        self, code: str, subject_id: str, event: str, words: str,
+        rendered: tuple[str, list[str]], *, project: str | None = None,
+    ) -> None:
         try:
             failure = Failure(
-                code=INVITE_EVENT, type_name="", message=words, log_id=0,
-                provider=f"invite-{invite_id}", model_id=event,
+                code=code, type_name="", message=words, log_id=0,
+                provider=subject_id, model_id=event, project=project,
                 at=datetime.now(timezone.utc),
             )
             if not self._channels:
                 self._note(failure, "no_channels")
                 return
-            if INVITE_EVENT in self._muted_codes:
+            if code in self._muted_codes:
                 self._note(failure, "muted_code")
                 return
             send, _repeats = self._throttle(failure)
             if not send:
                 self._note(failure, "throttled")
                 return
-            task = asyncio.get_running_loop().create_task(self._deliver_invite(failure, invite_id))
+            task = asyncio.get_running_loop().create_task(self._deliver_event(failure, rendered))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-        except Exception:  # pragma: no cover - an applicant must never pay for this
-            logger.warning("Notifier failed to schedule an invitation notice", exc_info=True)
+        except Exception:  # pragma: no cover - whoever asked must never pay for this
+            logger.warning("Notifier failed to schedule a notice", exc_info=True)
 
     def render_invite_event(self, invite_id: int, words: str) -> tuple[str, list[str]]:
         lines = [f"📨 {self._service}: приглашение", words]
@@ -408,8 +465,10 @@ class Notifier:
             lines.append(f"Открыть: {self._base_url}/invites?invite={invite_id}")
         return f"[{self._service}] приглашение №{invite_id}", lines
 
-    async def _deliver_invite(self, failure: Failure, invite_id: int) -> None:
-        subject, lines = self.render_invite_event(invite_id, failure.message)
+    async def _deliver_event(
+        self, failure: Failure, rendered: tuple[str, list[str]]
+    ) -> None:
+        subject, lines = rendered
         failed = [r for r in await self._broadcast(subject, lines) if r["status"] != "ok"]
         if failed:
             self._note(failure, "failed", "; ".join(f"{r['channel']}: {r['detail']}" for r in failed))

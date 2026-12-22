@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Заявки — Model Router{% endblock %}
+{% block content %}
+{# What projects ask for with their tokens (ADR-0011, wave E). The queue on the
+   left, one request on the right: now against asked, the thread, the decision.
+   The card is built by requests.js. #}
+<div class="models-layout">
+  <section class="card">
+    <div class="row">
+      <label>Показать
+        <select id="filter">
+          <option value="open">открытые</option>
+          <option value="">все</option>
+        </select>
+      </label>
+      <span id="count" class="hint"></span>
+      <span class="spacer"></span>
+      <button id="reload" type="button">Обновить</button>
+    </div>
+    <table id="requests"><thead><tr>
+      <th scope="col" class="num">№</th><th scope="col">Проект</th>
+      <th scope="col">О чём</th><th scope="col">Состояние</th>
+      <th scope="col">Создана</th><th scope="col">Последнее сообщение</th>
+    </tr></thead><tbody></tbody></table>
+    <p id="empty" class="hint" hidden></p>
+    <p class="hint">Проект просит модели или другой лимит своим токеном: через
+      инструмент <code>request_change</code> или <code>/api/v1/project/requests</code>.
+      Пока вы не одобрили заявку, у проекта ничего не меняется. Правки, которые вы
+      делаете на карточке проекта сами, тоже записываются сюда, уже закрытыми.</p>
+  </section>
+
+  <aside class="card" id="card" hidden></aside>
+</div>
+{% endblock %}

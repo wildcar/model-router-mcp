@@ -165,6 +165,14 @@ class InviteTables:
         row = await self._fetchone("SELECT * FROM project_invites WHERE id = ?", (invite_id,))
         return _invite(row) if row is not None else None
 
+    async def get_project_invite(self, project_id: str) -> InviteRecord | None:
+        """The invitation a project came by, when it came by one."""
+        row = await self._fetchone(
+            "SELECT * FROM project_invites WHERE project_id = ? ORDER BY id LIMIT 1",
+            (project_id,),
+        )
+        return _invite(row) if row is not None else None
+
     async def find_invite_by_code_hash(self, code_hash: str) -> InviteRecord | None:
         row = await self._fetchone(
             "SELECT * FROM project_invites WHERE code_hash = ?", (code_hash,)

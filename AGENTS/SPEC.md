@@ -96,7 +96,7 @@ on it; adapters never touch storage/mcp directly.
 44. ✅ Providers as rows: a generic OpenAI-compatible adapter instantiated per `service_providers` row (local servers, BotHub), each marked `internal` or `external`; a `perimeter_only` project never reaches an external one; a registry row may carry `default_params`. See «Providers as rows and the perimeter». Checked live against an Ollama and a hosted gateway (BotHub); a vLLM is still to be checked live, and a gateway's image-model schemas are not mapped. [wave B]
 45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
 46. ✅ Limits in roubles: a provider prices in its own currency (`USD` or `RUB`), a gateway's reported sum is turned into its real debit by a per-model `cost_factor`, every priced log row carries `cost_rub` at the Central Bank's rate of the day, a project may have a monthly `limit_rub`, and a threshold crossed sends one letter. See «Roubles and the monthly limit». [wave D]
-47. ⏳ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. [wave E]
+47. ✅ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. Applicants and projects are written to by mail. See «Requests and letters (47)». [wave E]
 48. ⏳ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. [wave F]
 49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
 50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
@@ -984,14 +984,74 @@ and a `curl` example with a granted model) on the card; «Подключения
 manual value; a model card has «Множитель к сумме поставщика»; the journal
 shows roubles beside dollars; «Приглашения» has «Лимит в месяц при одобрении».
 
-### Planned (47–49)
+### Requests and letters (47)
+
+Wave E of ADR-0011. A project that has a token asks for a change with it;
+nothing changes until the operator decides.
+
+| MCP tool | REST (project token) | Does |
+|---|---|---|
+| `request_change` | `POST /project/requests` | open a request: `{kind, models_add?, models_remove?, limit_rub?, message?}` |
+| `list_requests` | `GET /project/requests` | the project's requests, open ones first |
+| `get_request` | `GET /project/requests/{id}` | one request with its thread |
+| `reply_request` | `POST /project/requests/{id}/messages` | `{text}` in the thread of an open request |
+| `withdraw_request` | `POST /project/requests/{id}/withdraw` | take an open request back |
+
+- `kind` is `models` (either list, or both), `limit` (`limit_rub`; null or left
+  out asks for no limit) or `message` (a question in words). One request, one
+  matter: fields of another kind are `bad_request`.
+- A model to remove must be in the grant; one already granted is dropped from
+  `models_add`, and a request with nothing left is refused. A pair the
+  registry does not have is accepted without a word: saying so would let a
+  token enumerate the registry. The operator sees it marked.
+- `status`: `open` → `approved` | `changed` (approved with the operator's
+  edits) | `rejected` | `withdrawn`. `asked` and `granted` stand side by side.
+  `waiting_for` is `operator`, or `project` when the operator wrote last.
+- `get_project` carries `open_requests`. The hints of `model_not_allowed`,
+  `outside_perimeter` and `limit_exceeded` carry `ask: "request_change"`.
+- At most 10 open requests a project, 50 messages of the project in one
+  request, 4000 characters each. Another project's request is `not_found`.
+- A project is never told the console login of whoever decided.
+
+| Endpoint (operator only) | Does |
+|---|---|
+| `GET /requests?project=&status=` | the queue; `waiting` counts the open ones whose last word is the project's |
+| `GET /requests/{id}` | the card: `request`, `project`, `now` (grant and limit), `models_add` / `models_remove` with `in_registry` and `fenced`, `messages`, `letters` |
+| `POST /requests/{id}/messages` | `{text}` |
+| `POST /requests/{id}/approve` | `{models_add?, models_remove?, limit_rub?, message?}`; a field that was sent replaces what was asked, on a `message` request too |
+| `POST /requests/{id}/reject` | `{message}`, required |
+
+A decision and the change it makes are one transaction, and a request is
+decided once (`conflict` after). The grant is changed by the difference, so a
+model added on the card meanwhile stays. A model that is not an active
+registry row is refused at approval. A change of the grant or the limit made on
+the project card is stored as a request opened and resolved by the operator
+(`opened_by`), in the same transaction; the card's «История изменений» shows
+both kinds and the invitation the project came by.
+
+Console: «Заявки» (`/requests`), with the number that wait beside it in the
+navigation and a line in «Обзор».
+
+**Letters**, through the SMTP sender of `NOTIFY_SMTP_*`:
+
+| To | When |
+|---|---|
+| the applicant (`contact_email` of the application) | the administrator replied, approved or rejected |
+| the project (`contact_email`) | a request was received, replied to or decided; a token was issued in the console or revoked; seven days or less are left before `expires_at` (once per date, retried while the mail server fails) |
+
+A letter carries the operator's words and what was changed; never a token, an
+invitation link or the console's address. An applicant's own actions cause no
+letter: the address in an application is unproven, and the service must not
+write to strangers at somebody else's wish. Sending never delays or fails the
+action; the outcome is in `GET /notifications` under the code `letter`. The
+operator's channels get `project_request` for a new request or message,
+throttled per project and kind, with nothing the project typed.
+
+### Planned (48–49)
 
 - **Rent.** A provider paid by the month logs its requests at zero with
   `cost_source='rent'`; the month's close writes each project's share. Rent
   is shown beside spend and is not part of the limit.
-- **Requests.** `get_project`, `request_change`, `list_requests`,
-  `get_request`, `reply_request` as MCP tools and under `/api/v1/project`.
-  The operator's actions: approve, approve with edits, reject, reply.
 
 Error codes, in the existing envelope. The first six are live; `provider_busy`
 arrives with wave F.
@@ -1001,9 +1061,9 @@ arrives with wave F.
 | `unauthenticated` | 401 | no token, an unknown or revoked one; `hint` is `{kind: "project_token", see: "/llms.txt"}` and the answer has `WWW-Authenticate: Bearer` |
 | `project_suspended` | 403 | the project is suspended, closed or past `expires_at` |
 | `operator_only` | 403 | a project token on an administrative endpoint |
-| `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project"}` (wave E adds `request_change`) |
-| `outside_perimeter` | 403 | a `perimeter_only` project pinned a pair served from an external provider, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, see: "get_project"}` |
-| `limit_exceeded` | 402 | the month's `limit_rub` is spent and the model asked for can cost money (or the project holds no free one for the task); not retriable; `hint` is `{kind: "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see: "get_project"}` |
+| `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project", ask: "request_change"}` |
+| `outside_perimeter` | 403 | a `perimeter_only` project pinned a pair served from an external provider, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, see: "get_project", ask: "request_change"}` |
+| `limit_exceeded` | 402 | the month's `limit_rub` is spent and the model asked for can cost money (or the project holds no free one for the task); not retriable; `hint` is `{kind: "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see: "get_project", ask: "request_change"}` |
 | `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`; retriable, `retry_after_s` |
 
 ## Web contract (18–20)

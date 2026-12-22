@@ -18,13 +18,15 @@
        log carried, newest first. «Проекты» is who may call and with what:
        tokens and granted models (ADR-0011). «Приглашения» is how a project
        that does not exist yet asks to: one-time links and the applications
-       that come back through them. #}
+       that come back through them. «Заявки» is what a project that has a
+       token asks for next, with the number that wait for an answer. #}
     <nav>
       <a href="/overview" class="{{ 'active' if active == 'overview' }}">Обзор</a>
       <a href="/" class="{{ 'active' if active == 'run' }}">Прогон</a>
       <a href="/models" class="{{ 'active' if active == 'models' }}">Модели</a>
       <a href="/projects" class="{{ 'active' if active == 'projects' }}">Проекты</a>
       <a href="/invites" class="{{ 'active' if active == 'invites' }}">Приглашения</a>
+      <a href="/requests" class="{{ 'active' if active == 'requests' }}">Заявки<b id="nav-requests" class="warn">{{ ' %d' % requests_waiting if requests_waiting }}</b></a>
       <a href="/logs" class="{{ 'active' if active == 'logs' }}">Журнал</a>
       <a href="/spend" class="{{ 'active' if active == 'spend' }}">Расход</a>
       <a href="/images" class="{{ 'active' if active == 'images' }}">Картинки</a>

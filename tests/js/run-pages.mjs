@@ -54,7 +54,44 @@ const inviteCard = {
   ],
 };
 
+// A project asks for two models by name; one of them the registry never had.
+const requestCard = {
+  request: { id: 12, project_id: 'posinus', kind: 'models', status: 'open', opened_by: 'project',
+    waiting: true, asked: { models_add: [{ provider: 'deepseek', model_id: 'deepseek-chat' },
+      { provider: 'openrouter', model_id: 'made/up' }],
+    models_remove: [{ provider: 'openrouter', model_id: 'old/one' }] },
+    granted: null, created_at: '2026-12-23T10:00:00+00:00', resolved_at: null, resolved_by: null,
+    messages: 1, last_author: 'project', last_message_at: '2026-12-23T10:00:00+00:00' },
+  project: { id: 'posinus', name: 'Posinus', contact_email: 'owner@example.org',
+    perimeter_only: false, problem: null },
+  now: { models: [{ provider: 'openrouter', model_id: 'old/one' }], limit_rub: 5000 },
+  models_add: [
+    { provider: 'deepseek', model_id: 'deepseek-chat', display_name: 'DeepSeek Chat',
+      tasks: ['text-to-text'], in_registry: true, fenced: false },
+    { provider: 'openrouter', model_id: 'made/up', display_name: null, tasks: [],
+      in_registry: false, fenced: false },
+  ],
+  models_remove: [{ provider: 'openrouter', model_id: 'old/one', display_name: null, tasks: [],
+    in_registry: true, fenced: false }],
+  messages: [{ id: 1, author: 'project', author_name: null, text: 'Для <b>сводок</b>',
+    created_at: '2026-12-23T10:00:00+00:00' }],
+  letters: { server: true, to: 'owner@example.org' },
+};
+const decidedCard = { ...requestCard,
+  request: { ...requestCard.request, status: 'changed', waiting: false, resolved_by: 'admin',
+    resolved_at: '2026-12-23T11:00:00+00:00',
+    granted: { models_add: [{ provider: 'deepseek', model_id: 'deepseek-chat' }] } } };
+
 const projectCard = {
+  requests: [
+    { id: 12, project_id: 'posinus', kind: 'models', status: 'open', opened_by: 'project',
+      asked: {}, granted: null, created_at: '2026-12-23T10:00:00+00:00', resolved_at: null },
+    { id: 9, project_id: 'posinus', kind: 'limit', status: 'approved', opened_by: 'admin',
+      asked: { limit_rub: 5000 }, granted: { limit_rub: 5000 }, resolved_by: 'admin',
+      created_at: '2026-12-10T10:00:00+00:00', resolved_at: '2026-12-10T10:00:00+00:00' },
+  ],
+  invite: { id: 7, created_at: '2026-12-01T10:00:00+00:00', resolved_at: '2026-12-02T10:00:00+00:00',
+    resolved_by: 'admin', resolution: { models: [{ provider: 'a', model_id: 'b' }] } },
   project: { id: 'posinus', name: 'Posinus', status: 'active', all_models: false,
     problem: null, contact_email: 'owner@example.org', expires_at: null,
     app_url: 'https://example.org', app_name: null,
@@ -228,6 +265,11 @@ const ROUTES = {
   'POST /api/v1/projects/posinus/tokens': { id: 2, project_id: 'posinus',
     prefix: 'mrp_Zx81Qa', label: 'боевой сервер', created_at: '2026-11-26T13:00:00+00:00',
     last_used_at: null, revoked_at: null, token: 'mrp_Zx81Qa-the-only-time-it-is-shown' },
+  '/api/v1/requests': { total: 1, next_cursor: null, facets: {}, waiting: 1,
+    items: [requestCard.request] },
+  '/api/v1/requests/12': requestCard,
+  'POST /api/v1/requests/12/messages': requestCard,
+  'POST /api/v1/requests/12/approve': decidedCard,
   // «Приглашения»: the list, one card and the writes the card makes.
   '/api/v1/invites': { total: 2, next_cursor: null, facets: {}, waiting: 1, items: [
     inviteCard.invite,
@@ -644,6 +686,9 @@ await runPage('projects', 'projects', async (doc, calls, settleNow) => {
     && JSON.stringify(savedBody.alert_thresholds) === '[80,100]',
     JSON.stringify(savedBody));
 
+  check('проекты: история называет заявку, правку и приглашение',
+    ['заявка №12', 'лимит', 'приглашение №7'].every((w) => text(doc, 'history').includes(w)),
+    text(doc, 'history'));
   check('проекты: частота сводки уходит как задана', savedBody.report_every === 'day');
   check('проекты: неудачная сводка названа',
     card.textContent.includes('не ушла') && card.textContent.includes('SMTPException'));
@@ -736,6 +781,35 @@ await runPage('invites', 'invites', async (doc, calls, settleNow) => {
   await settleNow();
   check('приглашения: после повторного открытия карточки ссылки нет',
     !doc.getElementById('card').textContent.includes('the-only-time'));
+});
+
+await runPage('requests', 'requests', async (doc, calls, settleNow) => {
+  check('заявки: очередь заполнена', rowsOf(doc, 'requests') === 1);
+  check('заявки: сказано, сколько ждут', text(doc, 'count').includes('ждут вашего ответа: 1'));
+  doc.querySelector('#requests tbody').children[0].dispatch('click');
+  await settleNow();
+  const card = doc.getElementById('card');
+  check('заявки: карточка открыта', card.hidden === false);
+  check('заявки: видно, что есть сейчас', text(doc, 'now').includes('моделей: 1'));
+  check('заявки: имя не из реестра отмечено', text(doc, 'add').includes('нет в реестре'));
+  check('заявки: слова проекта выведены текстом', card.textContent.includes('<b>сводок</b>'));
+  check('заявки: сказано, куда уйдёт письмо', text(doc, 'letters').includes('owner@example.org'));
+
+  doc.getElementById('reject').dispatch('click');
+  await settleNow();
+  check('заявки: отказ без причины не уходит', !calls.some((c) => c.url.endsWith('/reject')));
+
+  // The made-up name is crossed out before approving.
+  doc.getElementById('add').children[1].querySelector('button').dispatch('click');
+  doc.getElementById('approve').dispatch('click');
+  await settleNow();
+  const sent = calls.find((c) => c.method === 'POST' && c.url.endsWith('/requests/12/approve'));
+  const body = sent ? JSON.parse(sent.body) : {};
+  check('заявки: одобрение несёт правленый список',
+    JSON.stringify(body.models_add) === '[{"provider":"deepseek","model_id":"deepseek-chat"}]'
+    && body.models_remove?.length === 1 && !('limit_rub' in body), JSON.stringify(body));
+  check('заявки: после решения показано, что сделано',
+    doc.getElementById('card').textContent.includes('Добавлены: deepseek / deepseek-chat'));
 });
 
 await runPage('run', 'run', async (doc, calls, settleNow) => {

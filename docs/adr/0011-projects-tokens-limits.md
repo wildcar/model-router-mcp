@@ -2,7 +2,7 @@
 
 **Status:** Accepted (owner, 2026-11-26). Waves A, B and C are implemented
 (2026-11-26 to 2026-11-28), and so are invitations (section 7a) and wave D
-(both 2026-12-02); E–G are not.
+(both 2026-12-02), and wave E (2026-12-23); F and G are not.
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -638,6 +638,27 @@ aside from it:
   token saw no factor and no currency of a connection.
 - **Not checked live:** whether the letters reached the mailbox. The log rows
   were held against the statement on 2026-12-22, next section.
+
+### Wave E as built (2026-12-23)
+
+- **A fifth tool, `withdraw_request`.** Section 1 lists the state `withdrawn`
+  and section 7 gave no way into it.
+- **One request, one matter.** Models, a limit or words. A request that asks
+  for both a model and money could only be half approved.
+- **An unknown model name is accepted from a project** and marked for the
+  operator, for the reason `model_not_allowed` does not tell unknown from
+  ungranted. Approval refuses it: «одобрена» must mean the model answers.
+- **A request in words may be approved with a model.** «Нужна модель для
+  картинок» is the usual question, and the operator picks the answer.
+- **Applying is a difference, not a replacement**, so a request that was open
+  for a week does not undo what was granted in between.
+- **Letters to an applicant go only on the administrator's act.** Section 7a
+  kept the service from writing to strangers; an application's address is
+  typed by the holder of the link and proven by nobody, so submitting sends
+  nothing. The token collected at a link is not announced either: its holder
+  is the one reading.
+- **The invitation is shown as the first entry of a project's history** on
+  the card, by reference; its thread stays on «Приглашения».
 
 ### BotHub's statement, second reading (2026-12-22)
 

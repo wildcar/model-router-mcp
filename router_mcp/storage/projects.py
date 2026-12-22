@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from router_mcp.storage.requests import insert_history, pairs_json
+
 PROJECT_STATUSES = ("active", "suspended", "closed")
 
 # Where an old log row may name the application that wrote it. Before projects
@@ -278,8 +280,10 @@ class ProjectTables:
         ]
 
     async def update_project(
-        self, project_id: str, fields: dict[str, Any]
+        self, project_id: str, fields: dict[str, Any], *, recorded_by: str | None = None
     ) -> ProjectRecord | None:
+        """Write the given columns. With `recorded_by`, a limit that changed
+        also becomes a row of the project's history (ADR-0011, wave E)."""
         unknown = set(fields) - _PATCHABLE_PROJECT_COLUMNS
         if unknown:
             raise ValueError(f"Not patchable: {sorted(unknown)}")
@@ -287,6 +291,16 @@ class ProjectTables:
             assignments = ", ".join(f"{name} = ?" for name in fields)
             conn = await self._get_conn()
             async with self._write_lock:
+                if recorded_by is not None and "limit_rub" in fields:
+                    async with conn.execute(
+                        "SELECT limit_rub FROM projects WHERE id = ?", (project_id,)
+                    ) as cur:
+                        row = await cur.fetchone()
+                    if row is not None and row["limit_rub"] != fields["limit_rub"]:
+                        await insert_history(
+                            conn, project_id, "limit",
+                            {"limit_rub": fields["limit_rub"]}, recorded_by,
+                        )
                 await conn.execute(
                     f"UPDATE projects SET {assignments} WHERE id = ?",
                     (*fields.values(), project_id),
@@ -519,8 +533,10 @@ class ProjectTables:
         pairs: list[tuple[str, str]],
         *,
         granted_by: str | None = None,
+        recorded_by: str | None = None,
     ) -> None:
-        """Replace the grant with exactly `pairs`, in one transaction.
+        """Replace the grant with exactly `pairs`, in one transaction. With
+        `recorded_by`, the difference becomes a row of the project's history.
 
         A pair that stays keeps its `granted_at`: the date says when the
         project got the model, not when the list was last saved.
@@ -549,6 +565,15 @@ class ProjectTables:
                         "VALUES (?, ?, ?, ?, ?)",
                         (project_id, provider, model_id, now, granted_by),
                     )
+            if recorded_by is not None and set(wanted) != current:
+                await insert_history(
+                    conn, project_id, "models",
+                    {
+                        "models_add": pairs_json(p for p in wanted if p not in current),
+                        "models_remove": pairs_json(sorted(current - set(wanted))),
+                    },
+                    recorded_by,
+                )
             await conn.commit()
 
     # --- the log, as the record of who called what -------------------------

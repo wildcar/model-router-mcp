@@ -12,7 +12,7 @@ import math
 import re
 import secrets
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from router_mcp.domain.caller import CONSOLE_PROJECT_ID, Caller
 from router_mcp.domain.errors import (
@@ -31,6 +31,9 @@ from router_mcp.storage.projects import (
     ProjectRecord,
     parse_thresholds,
 )
+
+if TYPE_CHECKING:
+    from router_mcp.projects.letters import Letters
 
 TOKEN_PREFIX = "mrp_"
 # How much of a token the console may show again: enough to tell two apart,
@@ -100,8 +103,14 @@ def _thresholds(value: Any) -> str:
 
 
 class ProjectService:
-    def __init__(self, db: Database, limits: LimitWatch | None = None) -> None:
+    def __init__(
+        self,
+        db: Database,
+        limits: LimitWatch | None = None,
+        letters: "Letters | None" = None,
+    ) -> None:
         self._db = db
+        self._letters = letters
         self._limits = limits or LimitWatch(db)
         self._touched: dict[int, float] = {}
         self._live: set[str] = set()
@@ -196,6 +205,13 @@ class ProjectService:
                 for m in await self._db.list_project_models(project.id)
                 if m["service_provider_id"] not in outside
             ],
+            # What the project asked for and nobody has decided yet.
+            # `waiting_for` "project" means the operator asked something back.
+            "open_requests": [
+                {"id": r.id, "kind": r.kind, "waiting_for": r.waiting_for,
+                 "created_at": r.created_at}
+                for r in await self._db.list_requests(project_id=project.id, status="open")
+            ],
         }
 
     # --- records ----------------------------------------------------------
@@ -222,7 +238,11 @@ class ProjectService:
             raise Conflict(f"Проект {project_id!r} уже есть")
         return project
 
-    async def update(self, project_id: str, fields: dict[str, Any]) -> ProjectRecord:
+    async def update(
+        self, project_id: str, fields: dict[str, Any], *, by: str | None = None
+    ) -> ProjectRecord:
+        """`by` is who changes it on the card: a new limit goes into the
+        project's history under that name."""
         project = await self.get(project_id)
         fields = self._validated(fields)
         if project.id == CONSOLE_PROJECT_ID:
@@ -241,7 +261,7 @@ class ProjectService:
                 )
         if "name" in fields and not fields["name"]:
             raise BadRequest("У проекта должно быть название")
-        updated = await self._db.update_project(project_id, fields)
+        updated = await self._db.update_project(project_id, fields, recorded_by=by)
         assert updated is not None
         return updated
 
@@ -287,9 +307,12 @@ class ProjectService:
         return out
 
     # --- tokens -----------------------------------------------------------
-    async def issue_token(self, project_id: str, label: str = "") -> dict[str, Any]:
+    async def issue_token(
+        self, project_id: str, label: str = "", *, announce: bool = True
+    ) -> dict[str, Any]:
         """A new token. The returned `token` is the only time it exists in
-        clear; after this call nothing in the installation can show it again."""
+        clear; after this call nothing in the installation can show it again.
+        `announce` off: the one it goes to is the contact, collecting it now."""
         project = await self.get(project_id)
         if project.id == CONSOLE_PROJECT_ID:
             # The console is a session, not a program. A token here would be a
@@ -303,6 +326,8 @@ class ProjectService:
             project_id, hash_token(token), token[:_SHOWN_CHARS], label.strip()[:100]
         )
         self._live_read_at = None
+        if self._letters is not None and announce:
+            await self._letters.token_changed(project, row, issued=True)
         return row | {"token": token}
 
     async def revoke_token(self, project_id: str, token_id: int) -> None:
@@ -310,10 +335,22 @@ class ProjectService:
             raise NotFound("Токен не найден или уже отозван")
         self._touched.pop(token_id, None)
         self._live_read_at = None
+        if self._letters is not None:
+            row = next(
+                t for t in await self._db.list_project_tokens(project_id) if t["id"] == token_id
+            )
+            await self._letters.token_changed(await self.get(project_id), row, issued=False)
 
     # --- the grant --------------------------------------------------------
     async def set_models(
-        self, project_id: str, pairs: list[tuple[str, str]], *, granted_by: str | None
+        self,
+        project_id: str,
+        pairs: list[tuple[str, str]],
+        *,
+        granted_by: str | None,
+        # Off for the first grant of an invitation: the invitation itself is
+        # the first entry of that project's history.
+        record: bool = False,
     ) -> list[dict[str, Any]]:
         await self.get(project_id)
         cleaned: list[tuple[str, str]] = []
@@ -322,7 +359,10 @@ class ProjectService:
             if not provider or not model_id:
                 raise BadRequest("Каждая модель задаётся парой: поставщик и идентификатор")
             cleaned.append((provider, model_id))
-        await self._db.set_project_models(project_id, cleaned, granted_by=granted_by)
+        await self._db.set_project_models(
+            project_id, cleaned, granted_by=granted_by,
+            recorded_by=(granted_by or CONSOLE_PROJECT_ID) if record else None,
+        )
         return await self._db.list_project_models(project_id)
 
     # --- attaching the past -----------------------------------------------

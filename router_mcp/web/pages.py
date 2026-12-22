@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from router_mcp import __version__
+from router_mcp.runtime import get_core
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -31,39 +32,49 @@ pages_router = APIRouter()
 STATIC_VERSION = f"{__version__}.{int(time.time())}"
 
 
-def _page(request: Request, template: str, active: str, script: str) -> HTMLResponse:
+async def _page(request: Request, template: str, active: str, script: str) -> HTMLResponse:
     # `version` busts the static cache: after a deploy the browser must not keep
     # running the previous client against the new API.
     return templates.TemplateResponse(
         request,
         template,
-        {"active": active, "page_script": script, "version": STATIC_VERSION},
+        {
+            "active": active, "page_script": script, "version": STATIC_VERSION,
+            # The number beside «Заявки»: a project is waiting for an answer,
+            # and that has to be seen from whichever screen is open.
+            "requests_waiting": await get_core().db.count_waiting_requests(),
+        },
     )
 
 
 @pages_router.get("/", response_class=HTMLResponse)
 async def page_run(request: Request) -> HTMLResponse:
-    return _page(request, "run.html", "run", "run")
+    return await _page(request, "run.html", "run", "run")
 
 
 @pages_router.get("/overview", response_class=HTMLResponse)
 async def page_overview(request: Request) -> HTMLResponse:
-    return _page(request, "overview.html", "overview", "overview")
+    return await _page(request, "overview.html", "overview", "overview")
 
 
 @pages_router.get("/models", response_class=HTMLResponse)
 async def page_models(request: Request) -> HTMLResponse:
-    return _page(request, "models.html", "models", "models")
+    return await _page(request, "models.html", "models", "models")
 
 
 @pages_router.get("/projects", response_class=HTMLResponse)
 async def page_projects(request: Request) -> HTMLResponse:
-    return _page(request, "projects.html", "projects", "projects")
+    return await _page(request, "projects.html", "projects", "projects")
 
 
 @pages_router.get("/invites", response_class=HTMLResponse)
 async def page_invites(request: Request) -> HTMLResponse:
-    return _page(request, "invites.html", "invites", "invites")
+    return await _page(request, "invites.html", "invites", "invites")
+
+
+@pages_router.get("/requests", response_class=HTMLResponse)
+async def page_requests(request: Request) -> HTMLResponse:
+    return await _page(request, "requests.html", "requests", "requests")
 
 
 @pages_router.get("/logs", response_class=HTMLResponse)
@@ -72,22 +83,22 @@ async def page_logs(request: Request) -> Response:
     # a bookmark from then lands on its own page now.
     if request.query_params.get("tab") == "spend":
         return RedirectResponse("/spend", status_code=301)
-    return _page(request, "logs.html", "logs", "logs")
+    return await _page(request, "logs.html", "logs", "logs")
 
 
 @pages_router.get("/spend", response_class=HTMLResponse)
 async def page_spend(request: Request) -> HTMLResponse:
-    return _page(request, "spend.html", "spend", "spend")
+    return await _page(request, "spend.html", "spend", "spend")
 
 
 @pages_router.get("/images", response_class=HTMLResponse)
 async def page_images(request: Request) -> HTMLResponse:
-    return _page(request, "images.html", "images", "images")
+    return await _page(request, "images.html", "images", "images")
 
 
 @pages_router.get("/connections", response_class=HTMLResponse)
 async def page_connections(request: Request) -> HTMLResponse:
-    return _page(request, "connections.html", "connections", "connections")
+    return await _page(request, "connections.html", "connections", "connections")
 
 
 @pages_router.get("/registry", include_in_schema=False)
