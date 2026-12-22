@@ -72,6 +72,8 @@ if TYPE_CHECKING:  # the notifier is wired in bootstrap; routing only calls it
 
 logger = logging.getLogger(__name__)
 
+# Sorts after every real `catalog_rank`.
+_UNRANKED = 1_000_000
 _TIER_ORDER = {"free": 0, "cheap": 1, "expensive": 2}
 _TEXT_TRUNCATE = 4000
 # What a cost estimate assumes about the answer, since its length is the one
@@ -1063,6 +1065,12 @@ class ModelRouter:
                 tier_rank,
                 _TIER_ORDER.get(m.tier, 99),
                 priced.prompt_price + priced.completion_price,
+                # Equal so far, and the caller named the provider: its own order
+                # is its default (ADR-0014). Without a named provider the ranks
+                # of two catalogs say nothing about each other.
+                m.catalog_rank
+                if request.provider_hint and m.catalog_rank is not None
+                else _UNRANKED,
                 m.model_id,
             )
 

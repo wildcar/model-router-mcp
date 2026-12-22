@@ -200,6 +200,10 @@ class RegistryModel:
     # model_not_found, or 400 «model is not supported») — the catalog is wrong
     # and the sync must not believe it again for a while (ADR-0010).
     retired_by: str | None = None
+    # Where the provider's own catalog places the model, 1 being the first it
+    # offers. Comparable only within one provider. None: it publishes no order
+    # (ADR-0014).
+    catalog_rank: int | None = None
     # Price provenance: where the number came from and when it was last checked.
     # "api"   — read from the provider's own catalog, trustworthy;
     # "page"  — copied from the vendor's price page (URL in price_source);

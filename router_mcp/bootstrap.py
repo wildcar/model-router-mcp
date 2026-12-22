@@ -237,18 +237,22 @@ def _build_adapters(settings: Settings) -> list[ProviderSpec]:
                 client_version=settings.codex_client_version,
                 proxy_url=settings.codex_proxy_url,
             ),
-            # Two models, because there are two: the image tool and the model
-            # that answers text and reads pictures. One seeded row was why the
-            # provider looked like it could only draw.
+            # The image tool, which no catalog lists. Text models come from the
+            # account's catalog at the first sync; one is seeded only when the
+            # operator named it (ADR-0014).
             seed_models=[
                 _seed_model(
                     "codex-oauth", "openai", settings.codex_image_tool_model,
                     "Codex image generation", Task.TEXT_TO_IMAGE, tier="expensive",
                 ),
-                _seed_model(
-                    "codex-oauth", "openai", settings.codex_image_main_model,
-                    "Codex (текст и vision)", Task.TEXT_TO_TEXT, tier="expensive",
-                    extra_tasks=(Task.IMAGE_TO_TEXT,),
+                *(
+                    [_seed_model(
+                        "codex-oauth", "openai", settings.codex_image_main_model.strip(),
+                        "Codex (текст и vision)", Task.TEXT_TO_TEXT, tier="expensive",
+                        extra_tasks=(Task.IMAGE_TO_TEXT,),
+                    )]
+                    if settings.codex_image_main_model.strip()
+                    else []
                 ),
             ],
         ),

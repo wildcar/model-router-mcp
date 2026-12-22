@@ -200,15 +200,11 @@ class Settings(BaseSettings):
     # every other provider keeps the process's own way out. Empty = no override.
     codex_proxy_url: str | None = Field(default=None, alias="CODEX_PROXY_URL")
     # The text model that *calls* the image tool; the picture itself comes from
-    # `codex_image_tool_model`. It leads only while its codex-oauth registry row
-    # is active; otherwise the adapter leads with a live text row of the provider
-    # and the log carries `fallback_reason` (ADR-0010). Two slugs died under a
-    # running service: gpt-5.4 (2026-09-05, HTTP 400 «model is not supported when
-    # using Codex with a ChatGPT account», catalog dropped it the same day) and
-    # gpt-5.5 (2026-09-08, HTTP 404 model_not_found while the catalog kept
-    # listing it). Still point it at a live slug: the fallback costs one refused
-    # call per retired leader.
-    codex_image_main_model: str = Field(default="gpt-5.6-sol", alias="CODEX_IMAGE_MAIN_MODEL")
+    # `codex_image_tool_model`. Empty, the default: the first model of the
+    # account's own catalog that is active in the registry (ADR-0014). A slug
+    # here leads while its codex-oauth row is active (ADR-0010). No slug belongs
+    # in the code: three died under a running service in 2026.
+    codex_image_main_model: str = Field(default="", alias="CODEX_IMAGE_MAIN_MODEL")
     # The model named in the `image_generation` tool — and the id of the registry
     # row an image request is logged under. The backend does not read it (nor
     # the tool's size and quality): every slug, real or made up, draws with its
@@ -216,15 +212,17 @@ class Settings(BaseSettings):
     # apply is logged in `usage_raw` as `backend_image_model`, `actual_size`,
     # `actual_quality`. Changing this value renames the row, nothing more.
     codex_image_tool_model: str = Field(default="gpt-image-2", alias="CODEX_IMAGE_TOOL_MODEL")
-    # The model list endpoint filters by client version (a model can declare a
-    # `minimal_client_version`), so the version is a request parameter, not
-    # decoration. Keep it at or above the codex CLI installed beside us.
-    codex_client_version: str = Field(default="0.146.0", alias="CODEX_CLIENT_VERSION")
+    # The model list requires a client version and hides every model whose
+    # `minimal_client_version` is above it. The router is not the CLI and speaks
+    # plain `/responses`, so the default is above any release: a real number goes
+    # stale (on 2026-12-22 "0.146.0" listed one model of nine).
+    codex_client_version: str = Field(default="999.0.0", alias="CODEX_CLIENT_VERSION")
     codex_image_size: str = Field(default="1024x1536", alias="CODEX_IMAGE_SIZE")
     codex_image_quality: str = Field(default="medium", alias="CODEX_IMAGE_QUALITY")
 
     # --- CLI engines ----------------------------------------------------
-    codex_command: str = Field(default="codex exec --model gpt-5.6-sol", alias="CODEX_COMMAND")
+    # No `--model`: the CLI then takes its own default.
+    codex_command: str = Field(default="codex exec", alias="CODEX_COMMAND")
     claude_command: str = Field(default="claude", alias="CLAUDE_COMMAND")
     cli_run_timeout_sec: int = Field(default=1800, alias="CLI_RUN_TIMEOUT_SEC")
     # The claude CLI reports `total_cost_usd` whether it ran against an API key

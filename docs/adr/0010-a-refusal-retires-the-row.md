@@ -1,6 +1,6 @@
 # ADR-0010: A refusal retires the row, and a leader is chosen from live rows
 
-**Status:** Accepted
+**Status:** Accepted; the default leader is amended by ADR-0014
 **Date:** 2026-09-08
 **Deciders:** wildcar, with the agent
 **Scope:** `adapters/codex_oauth.py` (`_main_model_ladder`, `_model_gone`,

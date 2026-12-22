@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-22 · модель по умолчанию из каталога поставщика, слагов в коде нет (ADR-0014)
+- What: колонка `catalog_rank` (порядок `priority` из каталога Codex); запрос с поставщиком без модели и ведущая картинки берут первую по нему; `CODEX_IMAGE_MAIN_MODEL` пуст, `CODEX_COMMAND` без `--model`, `CODEX_CLIENT_VERSION=999.0.0`.
+- Why: просьба владельца не держать модели в коде: gpt-5.6-sol пропала, а версия 0.146.0 показывала одну модель из девяти. Модели по умолчанию у бэкенда нет, запрос без модели даёт 400.
+- Files: router_mcp/{config,bootstrap}.py, router_mcp/adapters/codex_oauth.py, router_mcp/routing/router.py, router_mcp/registry/{models,service}.py, router_mcp/storage/database.py, router_mcp/mcp_server/serialize.py, tests/test_codex_default_model.py, docs/adr/0014-*.md, AGENTS/SPEC.md, .env.example
+- Next: на личном сервере при включении codex-oauth убрать из `.env` старые `CODEX_IMAGE_MAIN_MODEL`, `CODEX_CLIENT_VERSION`, `--model` в `CODEX_COMMAND`.
+
 ## 2026-12-22 · ChatGPT через OAuth работает на второй установке
 - What: владелец вошёл в аккаунт, `codex-oauth` включён, каталог дал 10 строк; живьём прошли текст (gpt-6-luna, gpt-6.2-sol), веб-поиск и картинка (записи 60–63). Ведущая картинки там gpt-6-luna.
 - Why: просьба владельца; gpt-5.6-sol, значение по умолчанию в коде, в каталоге аккаунта больше нет, и синк погасил её строку.

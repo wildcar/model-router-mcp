@@ -294,9 +294,10 @@ Contract for requirement 34. Reasoning and rejected alternatives:
   retired that none of those four reasons protects are deleted outright
   (reported as `deleted`): «не удаляем — на строку ссылаются» is vacuous for a
   row nothing references, and such rows only clutter the «снятые» filter.
-- codex-oauth has a catalog: `GET {CODEX_BASE_URL}/models?client_version=` (see
-  `CODEX_CLIENT_VERSION`) lists the account's six text models with their context
-  window, input media and their own reasoning levels; `visibility: hide` and
+- codex-oauth has a catalog: `GET {CODEX_BASE_URL}/models?client_version=` lists
+  the account's text models with their context window, input media and their own
+  reasoning levels. It hides models that ask for a newer client, so
+  `CODEX_CLIENT_VERSION` defaults to `999.0.0`; `visibility: hide` and
   `supported_in_api: false` entries are skipped, and the image tool model is
   appended because it is addressable but not listed. Rows are priced `unknown`:
   a subscription publishes no rate, and a zero would win every automatic pick.
@@ -314,15 +315,20 @@ Contract for requirement 34. Reasoning and rejected alternatives:
   serving it. A row retired that way stays retired through catalog syncs for
   24 h (`held` in the sync report); afterwards the catalog is believed again.
   The console's restore clears the mark.
+- `catalog_rank` is the model's place in its provider's own catalog, 1 first
+  (ADR-0014; codex-oauth's `priority`, null elsewhere). A request that names the
+  provider and no model goes to the best rank among rows equal by tier and
+  price; without a named provider the rank takes no part. It is in
+  `list_models` and the registry API.
 - The text model that leads a codex-oauth image request comes from the
-  registry: `CODEX_IMAGE_MAIN_MODEL` leads while its own row is active,
-  otherwise the provider's active `text-to-text` rows lead, confirmed ones
-  first. When the leader is refused mid-request the image call is repeated once
+  registry: the first active `text-to-text` row by `catalog_rank`, unranked ones
+  after, confirmed first. `CODEX_IMAGE_MAIN_MODEL` (empty by default) goes ahead
+  of them while its own row is active. When the leader is refused mid-request the image call is repeated once
   with the next live leader (the first call drew nothing, `usage` empty); the
   run then carries `requested_model_id` = the image model and a
   `fallback_reason` naming both leaders, and the timeline gets a `fallback`
   step. With no live leader left the error's `hint` names the retired slugs and
-  `CODEX_IMAGE_MAIN_MODEL` as the thing to change.
+  says to refresh the catalog.
 - The backend ignores the `image_generation` tool's `model`, `size` and
   `quality` (2026-09-10: `gpt-image-2.5-flare`, `gpt-image-2.5` and a made-up
   slug all drew, and `response.completed` echoed `gpt-image-2-codex` / `auto` /

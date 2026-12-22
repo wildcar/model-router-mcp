@@ -15,14 +15,12 @@ image (ADR-0006).
 
 The picture is drawn by the tool model (`gpt-image-2`); the *leading* text model
 only calls the tool, so which live slug leads hardly matters — but it must be
-live. It used to be `CODEX_IMAGE_MAIN_MODEL` verbatim, and twice the backend
-retired that slug under a running service: gpt-5.4 (2026-09-05, HTTP 400 «model
-is not supported», the catalog dropped it the same day) and gpt-5.5 (2026-09-08,
-HTTP 404 model_not_found while `GET /models` kept listing it). Now the configured
-slug leads only while its registry row is active; otherwise the live text rows of
-this provider lead, confirmed ones first. A refusal of the kind above retires the
-row at once (`RegistryService.retire_model`) and, on the image path, the request
-is repeated once with the next live leader (ADR-0010).
+live, and the backend retires slugs without notice (gpt-5.4 and gpt-5.5 in
+September 2026, gpt-5.6-sol by December). So the leader is the first active row
+in the order of the account's own catalog (ADR-0014); `CODEX_IMAGE_MAIN_MODEL`
+may put a slug ahead of it while that slug's row is active. A refusal retires
+the row at once (`RegistryService.retire_model`) and, on the image path, the
+request is repeated once with the next live leader (ADR-0010).
 
 Which picture model draws is not ours to choose either. The tool definition
 carries `model`, `size` and `quality` (`CODEX_IMAGE_TOOL_MODEL` and friends) and
@@ -155,14 +153,14 @@ class CodexOAuthAdapter(ProviderAdapter):
         image_model: str,
         size: str,
         quality: str,
-        client_version: str = "0.146.0",
+        client_version: str = "999.0.0",
         timeout_seconds: float = 180.0,
         retries: int = 1,
         proxy_url: str | None = None,
     ) -> None:
         self._auth_path = Path(auth_path).expanduser() if auth_path else None
         self._base_url = base_url.rstrip("/")
-        self._main_model = main_model
+        self._main_model = (main_model or "").strip()
         self._image_model = image_model
         self._size = size
         self._quality = quality
@@ -430,14 +428,17 @@ class CodexOAuthAdapter(ProviderAdapter):
         """Text models that may lead an image request, best first — and why the
         configured one is not leading, when it is not.
 
-        `CODEX_IMAGE_MAIN_MODEL` leads while its own registry row is active. When
-        that row is retired (by a sync, by a hand, or by a refusal a minute ago)
-        the provider's live `text-to-text` rows lead instead, the ones an answer
-        has confirmed first (ADR-0008), then by id. Without a registry the
-        configured slug is the whole ladder; with a registry that holds no live
-        text row it is too — the backend is then the only judge left.
+        The provider's live `text-to-text` rows, in the order of its own catalog
+        (ADR-0014); rows without a rank go after, the ones an answer has
+        confirmed first (ADR-0008), then by id. `CODEX_IMAGE_MAIN_MODEL`, when
+        set, goes before them all while its own registry row is active. Without a
+        registry the configured slug is the whole ladder; with a registry that
+        holds no live text row it is too — the backend is then the only judge
+        left. With no slug either there is nobody to lead.
         """
         if self._registry is None:
+            if not self._main_model:
+                raise self._no_main_model()
             return [self._main_model], None
         rows = await self._registry.get_models(
             provider=self.name,
@@ -447,9 +448,18 @@ class CodexOAuthAdapter(ProviderAdapter):
         )
         live = sorted(
             (m for m in rows if m.model_id != self._image_model),
-            key=lambda m: (m.confirmed_at is None, m.model_id),
+            key=lambda m: (
+                m.catalog_rank is None,
+                m.catalog_rank or 0,
+                m.confirmed_at is None,
+                m.model_id,
+            ),
         )
         ids = [m.model_id for m in live]
+        if not self._main_model:
+            if not ids:
+                raise self._no_main_model()
+            return ids, None
         if self._main_model in ids:
             ids.remove(self._main_model)
             return [self._main_model, *ids], None
@@ -458,6 +468,19 @@ class CodexOAuthAdapter(ProviderAdapter):
         return ids, (
             f"main model {self._main_model} is retired in the registry; "
             f"leading with {ids[0]}"
+        )
+
+    def _no_main_model(self) -> ModelUnavailable:
+        return ModelUnavailable(
+            "Codex image generation did not start: codex-oauth has no active text "
+            "model in the registry to call the image tool",
+            provider=self.name,
+            model_id=self._image_model,
+            hint={
+                "kind": "refresh_catalog",
+                "target": self.name,
+                "action": "refresh the catalog of codex-oauth",
+            },
         )
 
     async def _retire(self, model_id: str, why: str, *, replaced_by: str | None = None) -> None:
@@ -483,8 +506,8 @@ class CodexOAuthAdapter(ProviderAdapter):
         """
         retired = ", ".join(tried)
         action = (
-            "set CODEX_IMAGE_MAIN_MODEL to a text model of codex-oauth that is active "
-            "in the registry and restart the service"
+            "refresh the catalog of codex-oauth; if CODEX_IMAGE_MAIN_MODEL names a "
+            "retired model, clear it and restart the service"
         )
         if not rest:
             action += "; no active text model of codex-oauth is left to lead the image tool"
@@ -526,6 +549,9 @@ class CodexOAuthAdapter(ProviderAdapter):
             raise ProviderError("Codex model list has no `models` array")
 
         models: list[RegistryModel] = []
+        # The catalog names no default and `/responses` refuses a request without
+        # a model (HTTP 400, 2026-12-22), but `priority` is the provider's own
+        # order: the codex client offers the list in it.
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -559,6 +585,7 @@ class CodexOAuthAdapter(ProviderAdapter):
                     tasks=tuple(tasks),
                     capabilities=tuple(caps),
                     context_length=self._int(item.get("context_window")),
+                    catalog_rank=self._int(item.get("priority")) or None,
                     tier="expensive",
                     source="catalog",
                     is_active=True,

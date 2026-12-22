@@ -44,6 +44,9 @@ def model_to_dict(m: RegistryModel) -> dict[str, Any]:
         # not revive the row for a day (ADR-0010). Null for a catalog or manual
         # retirement, which is every row retired before 2026-09-08.
         "retired_by": m.retired_by,
+        # The provider's own order, 1 first: which of its models answers a
+        # request that names the provider and no model. Null: it has none.
+        "catalog_rank": m.catalog_rank,
         # Price provenance: a caller comparing costs needs to know which numbers
         # are confirmed and which are guesses.
         "price_source": m.price_source,

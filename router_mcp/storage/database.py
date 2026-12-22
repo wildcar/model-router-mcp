@@ -262,6 +262,7 @@ def _model_to_row(m: RegistryModel) -> dict[str, Any]:
         "deprecated_at": m.deprecated_at,
         "replaced_by": m.replaced_by,
         "retired_by": m.retired_by,
+        "catalog_rank": m.catalog_rank,
         "price_source": m.price_source,
         "price_source_kind": m.price_source_kind,
         "price_checked_at": m.price_checked_at,
@@ -321,6 +322,7 @@ def _row_to_model(row: aiosqlite.Row) -> RegistryModel:
         deprecated_at=row["deprecated_at"],
         replaced_by=row["replaced_by"],
         retired_by=_col(row, "retired_by"),
+        catalog_rank=_col(row, "catalog_rank"),
         price_source=row["price_source"],
         price_source_kind=row["price_source_kind"] or "estimate",
         price_checked_at=row["price_checked_at"],
@@ -491,6 +493,9 @@ class Database(ProjectTables, InviteTables):
                     -- 'backend' = the provider refused the id it still lists.
                     -- Holds the row retired through catalog syncs (ADR-0010).
                     retired_by TEXT,
+                    -- The model's place in its provider's own catalog, 1 first;
+                    -- NULL when the catalog publishes no order (ADR-0014).
+                    catalog_rank INTEGER,
                     price_source TEXT,
                     price_source_kind TEXT NOT NULL DEFAULT 'estimate',
                     price_checked_at DATETIME,
@@ -712,6 +717,8 @@ class Database(ProjectTables, InviteTables):
             # ADR-0010: who retired the row when it was not the catalog. Null on
             # every existing row — all of them were retired by a sync or a hand.
             "retired_by": "TEXT",
+            # ADR-0014: null until the next sync of a catalog that has an order.
+            "catalog_rank": "INTEGER",
         },
         "request_logs": {
             "finish_reason": "TEXT",
