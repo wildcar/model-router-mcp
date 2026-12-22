@@ -49,6 +49,7 @@ one rotation chain.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -157,6 +158,7 @@ class CodexOAuthAdapter(ProviderAdapter):
         client_version: str = "0.146.0",
         timeout_seconds: float = 180.0,
         retries: int = 1,
+        proxy_url: str | None = None,
     ) -> None:
         self._auth_path = Path(auth_path).expanduser() if auth_path else None
         self._base_url = base_url.rstrip("/")
@@ -166,7 +168,14 @@ class CodexOAuthAdapter(ProviderAdapter):
         self._quality = quality
         self._client_version = client_version
         self._retries = retries
-        self._client = httpx.AsyncClient(timeout=timeout_seconds)
+        # One client carries the requests and the token refresh, so a proxy set
+        # here covers both and nothing outside this adapter.
+        self._client = httpx.AsyncClient(
+            timeout=timeout_seconds, proxy=(proxy_url or "").strip() or None
+        )
+        # The refresh token is single-use: concurrent requests that all met an
+        # expired access token must not each spend it.
+        self._refresh_lock = asyncio.Lock()
         # Set by `bind_registry` once the registry exists. Without it (a bare
         # adapter in a unit test) the configured main model is the whole ladder
         # and a refusal retires nothing.
@@ -763,7 +772,12 @@ class CodexOAuthAdapter(ProviderAdapter):
                             )
                         raise provider_error_for(message, provider_status=response.status_code)
                     return await read(response)
-            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+                httpx.ProxyError,
+            ) as exc:
                 if attempt > self._retries:
                     raise ProviderUnavailable("Could not reach the Codex backend") from exc
                 continue
@@ -799,11 +813,14 @@ class CodexOAuthAdapter(ProviderAdapter):
         """After a 401/403, prefer tokens another writer (the codex CLI shares
         this file) already refreshed on disk; refresh ourselves only when the
         file still holds the token that just failed. This keeps the single-use
-        refresh token from being reused across writers."""
-        latest = self._load_tokens()
-        if latest.get("access_token") != failed.get("access_token"):
-            return latest
-        return await self._refresh_tokens(latest)
+        refresh token from being reused across writers. The lock does the same
+        for concurrent requests of this process: whoever waited finds the new
+        token on disk."""
+        async with self._refresh_lock:
+            latest = self._load_tokens()
+            if latest.get("access_token") != failed.get("access_token"):
+                return latest
+            return await self._refresh_tokens(latest)
 
     async def _refresh_tokens(self, tokens: dict[str, str]) -> dict[str, str]:
         refresh_token = tokens.get("refresh_token")

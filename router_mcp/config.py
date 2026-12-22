@@ -196,6 +196,9 @@ class Settings(BaseSettings):
     codex_base_url: str = Field(
         default="https://chatgpt.com/backend-api/codex", alias="CODEX_BASE_URL"
     )
+    # HTTP proxy for codex-oauth alone (its requests and its token refresh);
+    # every other provider keeps the process's own way out. Empty = no override.
+    codex_proxy_url: str | None = Field(default=None, alias="CODEX_PROXY_URL")
     # The text model that *calls* the image tool; the picture itself comes from
     # `codex_image_tool_model`. It leads only while its codex-oauth registry row
     # is active; otherwise the adapter leads with a live text row of the provider

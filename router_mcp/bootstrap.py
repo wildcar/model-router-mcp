@@ -235,6 +235,7 @@ def _build_adapters(settings: Settings) -> list[ProviderSpec]:
                 size=settings.codex_image_size,
                 quality=settings.codex_image_quality,
                 client_version=settings.codex_client_version,
+                proxy_url=settings.codex_proxy_url,
             ),
             # Two models, because there are two: the image tool and the model
             # that answers text and reads pictures. One seeded row was why the

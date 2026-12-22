@@ -300,6 +300,11 @@ Contract for requirement 34. Reasoning and rejected alternatives:
   `supported_in_api: false` entries are skipped, and the image tool model is
   appended because it is addressable but not listed. Rows are priced `unknown`:
   a subscription publishes no rate, and a zero would win every automatic pick.
+- `CODEX_PROXY_URL` sends codex-oauth, and only it, through an HTTP proxy: the
+  catalog, `/responses` and the token refresh. Empty means the same way out as
+  every other provider. The CLI engines do not read it. Concurrent requests
+  that meet an expired access token refresh it once: the refresh token is
+  single-use.
 - A refusal retires a row (ADR-0010). codex-oauth reads `/responses` answering
   HTTP 404 `model_not_found` or HTTP 400 «model is not supported» as "this slug
   is gone": the request fails with `model_unavailable` naming the slug (a
