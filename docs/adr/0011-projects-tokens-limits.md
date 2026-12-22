@@ -670,9 +670,12 @@ live requests that returned the debit itself:
   asks for the debit in every chat request and the run is booked as caps ×
   price, ahead of factors and typed prices, which stay as the fallback for an
   answer without caps. Off by default: the field is BotHub's own extension and
-  another server may refuse a key it does not know. Not covered: images, and a
-  run that fails after the gateway charged for it (`response_truncated`),
-  whose row still carries no cost.
+  another server may refuse a key it does not know. Not covered: images.
+- **A failed run that was charged is booked** (owner, the same day). An answer
+  that is metered and unusable (`response_truncated`, `content_filter`,
+  `empty_response`) keeps its tokens and cost on the error row and counts
+  against the limit. `openai-compat` only so far; a stream cut in the middle
+  has no closing usage and stays `cost_unknown`.
 
 ## Consequences
 

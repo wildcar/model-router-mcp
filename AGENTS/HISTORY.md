@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-22 · оплаченные ошибки пишутся со стоимостью
+- What: ответ `openai-compat`, который закончился `response_truncated`, `content_filter` или `empty_response`, но пришёл с `usage`, сохраняет в журнале токены и стоимость и идёт в лимит проекта. Вторая установка на `b7eaf8f`, две живые обрезанные записи (77, 78) сошлись с caps.
+- Why: решение владельца; BotHub списывал за такие ответы, а лимит проекта этого не видел.
+- Files: router_mcp/{domain/errors.py,adapters/openai_compat.py,routing/router.py}, tests/test_caps_debit.py, AGENTS/SPEC.md, docs/adr/0011-projects-tokens-limits.md
+- Next: то же для OpenRouter, DeepSeek и Claude API, если владелец захочет.
+
 ## 2026-12-22 · стоимость BotHub берётся из caps в ответе
 - What: у подключения поле `caps_price`; с ним адаптер просит списание в каждом текстовом запросе и записывает caps × цену раньше множителя и цен реестра. Вторая установка обновлена до `b762253`, поле 216; шесть живых запросов, два из них потоком через `/v1`, записаны точно по caps.
 - Why: решение владельца; множители устаревают, а glm-5.3 приходит без `usage.cost`.
