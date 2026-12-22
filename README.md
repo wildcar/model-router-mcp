@@ -108,4 +108,5 @@ python tests/mcp_probe.py http://127.0.0.1:8000/mcp   # live MCP probe (server r
 ## Project docs
 
 Agent/contributor instructions and design live under `AGENTS.md`, `AGENTS/`, and
-`docs/adr/`.
+`docs/adr/`. A guide for administrators and project owners, in Russian:
+[`docs/user-guide.ru.md`](docs/user-guide.ru.md).
