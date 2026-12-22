@@ -8,7 +8,7 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 - What: те же три ошибки сохраняют токены и стоимость. DeepSeek и Claude считаются по ценам реестра, OpenRouter по сумме `usage.cost`, без неё стоимости нет. Отказ Claude до начала ответа пишется со стоимостью только в категориях, которые Anthropic оплачивает (`BILLED_REFUSALS`).
 - Why: просьба владельца; лимит проекта не видел таких списаний.
 - Files: router_mcp/adapters/{openrouter,deepseek,claude_api}.py, tests/test_charged_failures.py, AGENTS/SPEC.md, docs/adr/0011-projects-tokens-limits.md
-- Next: обновить личный сервер по слову владельца.
+- Next: личный сервер владелец обновил в тот же день; посмотреть там первую строку `response_truncated`.
 
 ## 2026-12-22 · оплаченные ошибки пишутся со стоимостью
 - What: ответ `openai-compat`, который закончился `response_truncated`, `content_filter` или `empty_response`, но пришёл с `usage`, сохраняет в журнале токены и стоимость и идёт в лимит проекта. Вторая установка на `b7eaf8f`, две живые обрезанные записи (77, 78) сошлись с caps.
