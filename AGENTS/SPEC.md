@@ -97,7 +97,7 @@ on it; adapters never touch storage/mcp directly.
 45. ⏳ A second installation on macOS (launchd), from the same code. [wave C]
 46. ✅ Limits in roubles: a provider prices in its own currency (`USD` or `RUB`), a gateway's reported sum is turned into its real debit by a per-model `cost_factor`, every priced log row carries `cost_rub` at the Central Bank's rate of the day, a project may have a monthly `limit_rub`, and a threshold crossed sends one letter. See «Roubles and the monthly limit». [wave D]
 47. ✅ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. Applicants and projects are written to by mail. See «Requests and letters (47)». [wave E]
-48. ⏳ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. [wave F]
+48. ✅ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. See «The owner of a server goes first (48)». Not checked on a live vLLM yet. [wave F]
 49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
 50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
 51. ✅ A new project comes in by invitation and by nothing else: the administrator issues a one-time link, its holder (a person on a page or an agent over JSON) fills in an application, asks questions in a thread and, once the administrator approves, collects the project's token at the same link, once. Both sides are plain HTTP calls, so a model can work either. See «Invitations». [ADR-0011, §7a]
@@ -1047,14 +1047,50 @@ action; the outcome is in `GET /notifications` under the code `letter`. The
 operator's channels get `project_request` for a new request or message,
 throttled per project and kind, with nothing the project typed.
 
-### Planned (48–49)
+### The owner of a server goes first (48)
+
+Wave F of ADR-0011, for a server the router is a guest on. Four settings of an
+`openai-compat` connection; none is set by default, and then requests go out as
+before.
+
+| Field | Meaning |
+|---|---|
+| `max_concurrency` | requests the router sends at once, 1 to 1000; null = no cap |
+| `queue_timeout_s` | whole seconds a request may wait for its turn, 0 to 240; null = 30, 0 = do not wait |
+| `load_probe` | `none` or `vllm`: read the server's queue before sending |
+| `priority` | whole number sent as `priority` in a chat request; null = not sent |
+
+- **The cap** counts every task of the connection, a streamed answer until its
+  end. Above it requests stand in line in the router, first come, first
+  served; projects have no rank among themselves.
+- **The probe** reads `vllm:num_requests_waiting` at `/metrics` (beside `/v1`,
+  2 s at most), summed over models and engines. While it is above zero the
+  request keeps its slot and waits, looking again every second. A server that
+  does not answer the probe is sent the request anyway, and the timeline says so.
+- **The deadline** is one for the line and the probe together. Past it the
+  answer is `provider_busy` (503, retriable, `retry_after_s` about as long as a
+  run there takes, and a `Retry-After` header): nothing was sent, the cost is
+  zero. A fallback policy may answer it, on another provider only: another
+  model of the same one stands in the same line.
+- **The priority** of the row wins over anything a caller or `default_params`
+  sent. vLLM serves lower numbers first and takes a non-zero one only when
+  started with `--scheduling-policy priority`; otherwise it refuses the request.
+- The wait is a `queue` step of the timeline and `queued_ms` on the attempt,
+  and is part of `latency_ms`.
+- Saving these four does not rebuild the adapter or read the catalog; a new
+  cap takes effect at once, on the line too.
+
+`GET /registry/providers` and `/capabilities` carry the settings and `load`
+(`{in_flight, waiting}`) for the operator; a project token is shown neither.
+Console: «Подключения» has the «Нагрузка» column and the fields on the form.
+
+### Planned (49)
 
 - **Rent.** A provider paid by the month logs its requests at zero with
   `cost_source='rent'`; the month's close writes each project's share. Rent
   is shown beside spend and is not part of the limit.
 
-Error codes, in the existing envelope. The first six are live; `provider_busy`
-arrives with wave F.
+Error codes, in the existing envelope.
 
 | Code | Status | Raised when |
 |---|---|---|
@@ -1064,7 +1100,7 @@ arrives with wave F.
 | `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project", ask: "request_change"}` |
 | `outside_perimeter` | 403 | a `perimeter_only` project pinned a pair served from an external provider, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, see: "get_project", ask: "request_change"}` |
 | `limit_exceeded` | 402 | the month's `limit_rub` is spent and the model asked for can cost money (or the project holds no free one for the task); not retriable; `hint` is `{kind: "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see: "get_project", ask: "request_change"}` |
-| `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`; retriable, `retry_after_s` |
+| `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`, or its owner's queue did not empty in that time; retriable, `retry_after_s` |
 
 ## Web contract (18–20)
 
@@ -2030,13 +2066,16 @@ router_mcp/
                        deadline), local_uvdoc (page unwarping, ONNX/OpenCV)
   registry/            models (RegistryModel), service (per-provider catalog sync)
   routing/router.py    ModelRouter.resolve + dispatch
+  routing/queue.py     the cap and the line in front of a provider
   accounting/          cost (compute_cost, factors, settle: one run in two
                        currencies), fx (the daily USD/RUB rate: Central Bank
                        feed, manual value)
   projects/            service (projects, tokens, the grant), invites (one-time
                        links, the application, the thread, approval), limits
                        (the month's spend against `limit_rub`, thresholds),
-                       reports (the daily or weekly summary letter)
+                       reports (the daily or weekly summary letter),
+                       requests (what a project asks for), letters (mail to
+                       projects and applicants)
   storage/database.py  aiosqlite schema + CRUD + logging + usage; projects and
                        invites are mixins beside it
   blobs/store.py       on-disk blob store

@@ -726,7 +726,7 @@ def error_response(exc: RouterError, *, openai: bool = False) -> JSONResponse:
     headers: dict[str, str] = {}
     if exc.http_status == 401:
         headers["WWW-Authenticate"] = BEARER_CHALLENGE
-    if exc.http_status == 429 and exc.retry_after_s:
+    if exc.http_status in (429, 503) and exc.retry_after_s:
         # What a well-behaved client reads before the body.
         headers["Retry-After"] = str(max(1, round(exc.retry_after_s)))
     if openai:

@@ -17,6 +17,7 @@
     <table id="providers"><thead><tr>
       <th scope="col">Поставщик</th><th scope="col">Периметр</th>
       <th scope="col" title="В какой валюте поставщик считает цены и на что умножается сумма, которую он сам называет">Расчёт</th>
+      <th scope="col" title="Сколько запросов роутер отправляет поставщику одновременно и сколько их сейчас">Нагрузка</th>
       <th scope="col">Модальности</th>
       <th scope="col" class="num">Моделей</th>
       <th scope="col">Включён</th><th scope="col">Состояние</th>
@@ -73,6 +74,26 @@
           <input id="row-caps" type="number" min="0" step="any" placeholder="не задана"
                  autocomplete="off">
         </label>
+      </div>
+      <div class="row">
+        <label>Одновременных запросов
+          <input id="row-cap" type="number" min="1" max="1000" step="1"
+                 placeholder="без предела" autocomplete="off">
+        </label>
+        <label>Ожидание в очереди, с
+          <input id="row-wait" type="number" min="0" max="240" step="1" placeholder="30"
+                 autocomplete="off">
+        </label>
+        <label>Проба загрузки
+          <select id="row-probe">
+            <option value="none">нет</option>
+            <option value="vllm">vLLM</option>
+          </select>
+        </label>
+        <label>Приоритет
+          <input id="row-priority" type="number" step="1" placeholder="не передаётся"
+                 autocomplete="off">
+        </label>
         <button id="row-save" type="button" class="primary">Добавить</button>
         <button id="row-cancel" type="button" hidden>Отмена</button>
       </div>
@@ -87,6 +108,18 @@
         клиентов это 216 рублей. С ней роутер просит BotHub назвать списание в каждом
         текстовом ответе и записывает его как стоимость, множители при этом остаются
         запасными. Другим серверам оставьте поле пустым.</div>
+      <div class="under">Второй ряд нужен серверу, на котором роутер гость. Предел
+        одновременных запросов ставьте меньше, чем сервер выполняет сразу: тогда у
+        хозяина всегда есть свободное место. Для Ollama с одной моделью в памяти
+        подходит 1. Лишние запросы ждут своей очереди в роутере, а если не дождались,
+        получают ошибку <code>provider_busy</code>.</div>
+      <div class="under">Проба vLLM перед каждым запросом смотрит на
+        <code>/metrics</code> сервера: пока там кто-то ждёт, роутер свой запрос
+        придерживает. Приоритет понимает только vLLM, запущенный с
+        <code>--scheduling-policy priority</code>. Запросы хозяина обычно идут с нулём, а
+        меньшее число обслуживается раньше, поэтому роутеру ставьте больше нуля,
+        например 10. Без этого ключа сервер отвечает на такой запрос ошибкой: оставьте
+        поле пустым.</div>
       <div class="under">Идентификатор пишется латиницей в нижнем регистре, с цифрами и
         дефисом, первой идёт буква; поменять его потом нельзя. Адрес вводится здесь, в
         <code>.env</code> ему не место.</div>

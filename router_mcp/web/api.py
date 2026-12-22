@@ -42,6 +42,7 @@ from router_mcp.domain.task import (
 )
 from router_mcp.mcp_server.serialize import model_to_dict
 from router_mcp.projects.limits import current_period
+from router_mcp.providers import QUEUE_FIELDS
 from router_mcp.providers import cost_factor as clean_cost_factor
 from router_mcp.registry.models import PriceSchedule, RegistryModel
 from router_mcp.registry.service import RETIRED_BY_OPERATOR
@@ -280,6 +281,7 @@ async def api_capabilities() -> dict[str, Any]:
         core.adapters,
         await core.db.get_service_providers(),
         await core.db.get_enabled_provider_ids(),
+        core.queue,
     )
     grant = await core.router.grant()
     if grant is None:
@@ -1172,6 +1174,11 @@ async def api_providers() -> dict[str, Any]:
             "currency": p.currency,
             "cost_factor": p.cost_factor,
             "caps_price": p.caps_price,
+            "max_concurrency": p.max_concurrency,
+            "queue_timeout_s": p.queue_timeout_s,
+            "load_probe": p.load_probe,
+            "priority": p.priority,
+            "load": core.queue.load(p.id),
             "editable": p.adapter == ROW_ADAPTER,
         }
         for p in providers
@@ -1193,6 +1200,13 @@ class ProviderRowBody(BaseModel):
     # Price of a million of the gateway's own units (BotHub's caps), in
     # `currency`: set, every chat answer is asked for its debit.
     caps_price: float | None = None
+    # The owner of the server goes first (wave F): requests sent at once, the
+    # seconds one may wait, `vllm` to look at the server's own queue, and the
+    # priority to name in a chat request.
+    max_concurrency: int | None = None
+    queue_timeout_s: float | None = None
+    load_probe: str | None = None       # none | vllm
+    priority: int | None = None
 
 
 class ProviderRowPatch(BaseModel):
@@ -1208,11 +1222,15 @@ class ProviderRowPatch(BaseModel):
     currency: str | None = None
     cost_factor: float | None = None    # an explicit null clears it
     caps_price: float | None = None     # the same
+    max_concurrency: int | None = None  # and these: null takes the setting off
+    queue_timeout_s: float | None = None
+    load_probe: str | None = None
+    priority: int | None = None
 
 
-# Fields of a connection that change how its runs are booked and nothing about
-# where requests go: saving them does not read the model list again.
-_MONEY_FIELDS = frozenset({"currency", "cost_factor", "caps_price"})
+# Fields of a connection that change how its runs are booked or queued and
+# nothing about where requests go: saving them does not read the model list again.
+_QUIET_FIELDS = frozenset({"currency", "cost_factor", "caps_price"}) | QUEUE_FIELDS
 
 
 async def _provider_card(provider_id: str, sync: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1250,7 +1268,9 @@ async def api_create_provider(body: ProviderRowBody) -> dict[str, Any]:
         body.id, body.display_name, body.base_url, body.perimeter,
         catalog_scope=body.catalog_scope, pricing_url=body.pricing_url,
         currency=body.currency, cost_factor=body.cost_factor,
-        caps_price=body.caps_price,
+        caps_price=body.caps_price, max_concurrency=body.max_concurrency,
+        queue_timeout_s=body.queue_timeout_s, load_probe=body.load_probe,
+        priority=body.priority,
     )
     return await _provider_card(row.id, await _sync_row(row.id))
 
@@ -1275,7 +1295,7 @@ async def api_patch_provider(provider_id: str, body: ProviderRowPatch) -> dict[s
     if not fields:
         # The switch alone: the answer every caller of it already reads.
         return {"id": provider_id, "enabled": body.enabled}
-    if set(fields) <= _MONEY_FIELDS:
+    if set(fields) <= _QUIET_FIELDS:
         return await _provider_card(provider_id)
     # An address or a scope changed: read the list again from where it points now.
     return await _provider_card(provider_id, await _sync_row(provider_id))

@@ -23,8 +23,10 @@ from router_mcp.adapters.base import ProviderAdapter
 from router_mcp.adapters.openai_compat import OpenAICompatAdapter
 from router_mcp.config import Settings
 from router_mcp.domain.errors import BadRequest, Conflict, NotFound
+from router_mcp.routing.queue import MAX_CONCURRENCY, MAX_TIMEOUT_S, ProviderQueue
 from router_mcp.storage.database import (
     CURRENCIES,
+    LOAD_PROBES,
     PERIMETERS,
     ROW_ADAPTER,
     Database,
@@ -37,6 +39,10 @@ logger = logging.getLogger(__name__)
 _ID_RE = re.compile(r"[a-z][a-z0-9-]{1,39}")
 _URL_RE = re.compile(r"https?://[^\s/]+(/\S*)?", re.IGNORECASE)
 CATALOG_SCOPES = ("full", "browse")
+# Settings of the queue in front of a server. They change nothing about how it
+# is reached, so saving them keeps the adapter and the requests it is serving:
+# a cap is tightened exactly when the server is under load.
+QUEUE_FIELDS = frozenset({"max_concurrency", "queue_timeout_s", "load_probe", "priority"})
 
 
 def cost_factor(value: Any, label: str = "Множитель") -> float | None:
@@ -60,6 +66,20 @@ def cost_factor(value: Any, label: str = "Множитель") -> float | None:
     return number
 
 
+def _whole(value: Any, label: str, low: int, high: int) -> int | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        number = float(str(value).strip())
+    except ValueError as exc:
+        raise BadRequest(f"{label}: нужно целое число") from exc
+    if isinstance(value, bool) or not math.isfinite(number) or number != int(number):
+        raise BadRequest(f"{label}: нужно целое число")
+    if not low <= number <= high:
+        raise BadRequest(f"{label}: от {low} до {high}, пустое значение снимает настройку")
+    return int(number)
+
+
 class ProviderRows:
     def __init__(
         self,
@@ -68,6 +88,8 @@ class ProviderRows:
         adapters: dict[str, ProviderAdapter],
         *,
         load_blob: Callable[[str], bytes] | None = None,
+        # The line in front of each provider, shared with the router.
+        queue: ProviderQueue | None = None,
         # Tests answer for the server; production leaves it alone.
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -76,6 +98,7 @@ class ProviderRows:
         self._adapters = adapters
         self._load_blob = load_blob
         self._transport = transport
+        self._queue = queue or ProviderQueue()
         self._registry: Any = None
 
     def bind_registry(self, registry: Any) -> None:
@@ -93,12 +116,15 @@ class ProviderRows:
             timeout_seconds=self._settings.http_timeout_seconds,
             retries=self._settings.http_retries,
             caps_price=row.caps_price,
+            load_probe=row.load_probe,
+            priority=row.priority,
             load_blob=self._load_blob,
             transport=self._transport,
         )
 
     async def _install(self, row: ServiceProviderRecord) -> None:
         old = self._adapters.get(row.id)
+        self._queue.configure(row.id, row.max_concurrency, row.queue_timeout_s)
         adapter = self._build(row)
         if self._registry is not None:
             adapter.bind_registry(self._registry)
@@ -139,6 +165,10 @@ class ProviderRows:
         currency: str | None = None,
         cost_factor: float | None = None,
         caps_price: float | None = None,
+        max_concurrency: int | None = None,
+        queue_timeout_s: float | None = None,
+        load_probe: str | None = None,
+        priority: int | None = None,
     ) -> ServiceProviderRecord:
         provider_id = (provider_id or "").strip().lower()
         if not _ID_RE.fullmatch(provider_id):
@@ -161,6 +191,10 @@ class ProviderRows:
                 "currency": currency or "USD",
                 "cost_factor": cost_factor,
                 "caps_price": caps_price,
+                "max_concurrency": max_concurrency,
+                "queue_timeout_s": queue_timeout_s,
+                "load_probe": load_probe or "none",
+                "priority": priority,
             }
         )
         row = await self._db.create_provider_row(provider_id, **fields)
@@ -183,7 +217,14 @@ class ProviderRows:
             raise BadRequest("Nothing to update")
         updated = await self._db.update_provider_row(provider_id, fields)
         assert updated is not None
-        await self._install(updated)
+        adapter = self._adapters.get(provider_id)
+        if set(fields) <= QUEUE_FIELDS and isinstance(adapter, OpenAICompatAdapter):
+            adapter.load_probe, adapter.priority = updated.load_probe, updated.priority
+            self._queue.configure(
+                provider_id, updated.max_concurrency, updated.queue_timeout_s
+            )
+        else:
+            await self._install(updated)
         return updated
 
     async def delete(self, provider_id: str) -> None:
@@ -192,6 +233,8 @@ class ProviderRows:
             raise BadRequest(f"Поставщик {provider_id!r} встроенный, удалить его нельзя")
         await self._db.delete_provider_row(provider_id)
         adapter = self._adapters.pop(provider_id, None)
+        # Whoever waits for a slot moves on and learns that the server is gone.
+        self._queue.configure(provider_id)
         if adapter is not None:
             await adapter.close()
         logger.info("Provider row deleted: %s", provider_id)
@@ -235,6 +278,19 @@ class ProviderRows:
                 out[key] = cost_factor(value)
             elif key == "caps_price":
                 out[key] = cost_factor(value, "Цена миллиона caps")
+            elif key == "max_concurrency":
+                out[key] = _whole(value, "Одновременных запросов", 1, MAX_CONCURRENCY)
+            elif key == "queue_timeout_s":
+                out[key] = _whole(value, "Ожидание в очереди", 0, int(MAX_TIMEOUT_S))
+            elif key == "load_probe":
+                if (text or "none") not in LOAD_PROBES:
+                    raise BadRequest(
+                        f"Проба загрузки: {' или '.join(LOAD_PROBES)}, получено {text!r}"
+                    )
+                out[key] = text or "none"
+            elif key == "priority":
+                # The range vLLM takes.
+                out[key] = _whole(value, "Приоритет", -(2**31), 2**31 - 1)
             else:
                 raise BadRequest(f"Неизвестное поле {key!r}")
         return out

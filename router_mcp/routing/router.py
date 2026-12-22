@@ -42,6 +42,7 @@ from router_mcp.domain.errors import (
     LimitExceeded,
     ModelNotAllowed,
     OutsidePerimeter,
+    ProviderBusy,
     ModelRetired,
     ModelUnavailable,
     NotConfigured,
@@ -65,6 +66,7 @@ from router_mcp.domain.modality import Modality
 from router_mcp.projects.limits import Budget, LimitWatch
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
+from router_mcp.routing.queue import ProviderQueue
 from router_mcp.storage.database import Database, RequestLogRecord
 
 if TYPE_CHECKING:  # the notifier is wired in bootstrap; routing only calls it
@@ -372,7 +374,11 @@ class ModelRouter:
         notifier: "Notifier | None" = None,
         fx: FxRates | None = None,
         limits: LimitWatch | None = None,
+        queue: ProviderQueue | None = None,
     ) -> None:
+        # The line in front of each provider (wave F). A provider nobody capped
+        # has no limit in it, so a bare router sends at once.
+        self._queue = queue or ProviderQueue()
         self._db = db
         # The rate a run is booked at, and the month's spend against a
         # project's limit. Both have a working default so that a router built
@@ -1512,15 +1518,33 @@ class ModelRouter:
             )
             start_http_trace()
             try:
-                response = await attempt.adapter.generate(
-                    self._as_read_by(attempt.adapter, request), model
-                )
+                async with self._queue.slot(
+                    model.service_provider_id, attempt.adapter
+                ) as waited:
+                    if waited is not None:
+                        steps[attempt_step_index].update(queued_ms=int(waited * 1000))
+                    # The connection may have been edited while the request
+                    # stood in line, and the adapter planned with is then closed.
+                    attempt.adapter = self._adapters.get(
+                        model.service_provider_id, attempt.adapter
+                    )
+                    response = await attempt.adapter.generate(
+                        self._as_read_by(attempt.adapter, request), model
+                    )
                 http_trace = take_http_trace()
                 used_adapter = attempt.adapter
                 steps[attempt_step_index].update(status="ok", retries=http_trace)
                 break
             except FALLBACK_TRIGGERS as exc:
                 http_trace = take_http_trace()
+                if isinstance(exc, ProviderBusy):
+                    # The line is the server's, not the model's: another model
+                    # on it would stand in the same one for as long again.
+                    attempts[index + 1:] = [
+                        a for a in attempts[index + 1:]
+                        if a.model.service_provider_id != model.service_provider_id
+                    ]
+                    last = index == len(attempts) - 1
                 steps[attempt_step_index].update(
                     status="error", retries=http_trace, error=f"{type(exc).__name__}: {exc}"
                 )

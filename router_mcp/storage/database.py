@@ -64,6 +64,14 @@ class ServiceProviderRecord:
     # `currency`. Set: the debit is asked for in every answer and booked from
     # it, ahead of any factor. None: nothing extra is sent.
     caps_price: float | None = None
+    # The owner of the server goes first (ADR-0011, wave F). How many requests
+    # the router sends at once (None: no cap), how long one may wait for its
+    # turn (None: the default), whether to look at the server's own queue, and
+    # the priority named in a request (None: not sent).
+    max_concurrency: int | None = None
+    queue_timeout_s: float | None = None
+    load_probe: str = "none"
+    priority: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +86,10 @@ class ServiceProviderRecord:
             "currency": self.currency,
             "cost_factor": self.cost_factor,
             "caps_price": self.caps_price,
+            "max_concurrency": self.max_concurrency,
+            "queue_timeout_s": self.queue_timeout_s,
+            "load_probe": self.load_probe,
+            "priority": self.priority,
             "created_at": self.created_at,
         }
 
@@ -87,6 +99,7 @@ class ServiceProviderRecord:
 ROW_ADAPTER = "openai-compat"
 PERIMETERS = ("internal", "external")
 CURRENCIES = ("USD", "RUB")
+LOAD_PROBES = ("none", "vllm")
 
 
 def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
@@ -105,6 +118,10 @@ def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
         currency=(_col(r, "currency") if _col(r, "currency") in CURRENCIES else "USD"),
         cost_factor=_col(r, "cost_factor"),
         caps_price=_col(r, "caps_price"),
+        max_concurrency=_col(r, "max_concurrency"),
+        queue_timeout_s=_col(r, "queue_timeout_s"),
+        load_probe=(_col(r, "load_probe") if _col(r, "load_probe") in LOAD_PROBES else "none"),
+        priority=_col(r, "priority"),
     )
 
 
@@ -448,6 +465,14 @@ class Database(ProjectTables, InviteTables, RequestTables):
                     cost_factor REAL,
                     -- Price of a million of the gateway's units; NULL = not asked.
                     caps_price REAL,
+                    -- Requests sent at once; NULL = no cap (ADR-0011, wave F).
+                    max_concurrency INTEGER,
+                    -- Seconds a request may wait for its turn; NULL = default.
+                    queue_timeout_s REAL,
+                    -- none | vllm: look at the server's own queue first.
+                    load_probe TEXT NOT NULL DEFAULT 'none',
+                    -- Sent with a chat request; NULL = nothing sent.
+                    priority INTEGER,
                     created_at DATETIME NOT NULL
                 );
 
@@ -673,6 +698,12 @@ class Database(ProjectTables, InviteTables, RequestTables):
             "cost_factor": "REAL",
             # Off on every existing row: turning it on changes what is sent.
             "caps_price": "REAL",
+            # Wave F. No cap, no probe and no priority on any existing row:
+            # requests go out as they did.
+            "max_concurrency": "INTEGER",
+            "queue_timeout_s": "REAL",
+            "load_probe": "TEXT NOT NULL DEFAULT 'none'",
+            "priority": "INTEGER",
         },
         "projects": {
             # Off on every existing project: none of them was restricted before
@@ -938,6 +969,10 @@ class Database(ProjectTables, InviteTables, RequestTables):
         currency: str = "USD",
         cost_factor: float | None = None,
         caps_price: float | None = None,
+        max_concurrency: int | None = None,
+        queue_timeout_s: float | None = None,
+        load_probe: str = "none",
+        priority: int | None = None,
     ) -> ServiceProviderRecord:
         conn = await self._get_conn()
         async with self._write_lock:
@@ -946,13 +981,14 @@ class Database(ProjectTables, InviteTables, RequestTables):
                 INSERT INTO service_providers
                     (id, display_name, adapter, enabled, base_url, pricing_url,
                      perimeter, catalog_scope, currency, cost_factor, caps_price,
-                     created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     max_concurrency, queue_timeout_s, load_probe, priority, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     provider_id, display_name, ROW_ADAPTER, 1 if enabled else 0,
                     base_url, pricing_url, perimeter, catalog_scope, currency,
-                    cost_factor, caps_price, _now(),
+                    cost_factor, caps_price, max_concurrency, queue_timeout_s,
+                    load_probe, priority, _now(),
                 ),
             )
             await conn.commit()
@@ -964,6 +1000,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
         {
             "display_name", "base_url", "pricing_url", "perimeter", "catalog_scope",
             "currency", "cost_factor", "caps_price",
+            "max_concurrency", "queue_timeout_s", "load_probe", "priority",
         }
     )
 

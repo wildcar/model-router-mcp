@@ -340,6 +340,15 @@ class ProviderAdapter(abc.ABC):
     #            (ADR-0008).
     catalog_scope: str = "full"
 
+    async def requests_waiting(self) -> int | None:
+        """How many requests wait in the server's own queue, where it says.
+
+        Asked before a request is sent (`routing/queue.py`): while somebody
+        waits there, the router holds back. None: the server does not say, or
+        nobody asked to look. Must not raise and must be quick.
+        """
+        return None
+
     async def list_catalog(self) -> list[RegistryModel] | None:
         """The provider's current model list, or None if it has no catalog API.
 

@@ -113,8 +113,7 @@ model your code pins, tell the operator before the switch, not after.
 ## New answers to handle
 
 All in the usual error envelope (`error.code`; MCP tools carry the same facts
-in the message text, as `[code=… log_id=…]`). All but `provider_busy` are
-live; that one arrives with a later wave.
+in the message text, as `[code=… log_id=…]`).
 
 | Code | HTTP | Meaning | What the client should do |
 |---|---|---|---|
@@ -124,7 +123,7 @@ live; that one arrives with a later wave.
 | `model_not_allowed` | 403 | the pinned model is not granted, or the grant has no model for the task | do not retry; ask the operator or pin a granted one. A `fallback` policy does not get around it |
 | `outside_perimeter` | 403 | the project is inside-only and pinned an external provider | do not retry |
 | `limit_exceeded` | 402 | the month's limit is spent and the model can cost money; `hint` has `limit_rub`, `spent_rub`, `period_end`, `resets_at` | do not retry until `resets_at` or until the operator raises the limit; a free model served inside the installation still answers |
-| `provider_busy` | 503 | a shared server had no free slot in time | retry after `retry_after_s` |
+| `provider_busy` | 503 | a shared server had no free slot in time; nothing was sent or charged | retry after `retry_after_s` (also the `Retry-After` header), or set a `fallback` on another provider |
 | `unsupported_parameter` | 400 | `tools` or a JSON `response_format` sent to a model whose adapter cannot pass it on | pick a model on an OpenAI-compatible connection, or drop the parameter |
 | `stream_interrupted` | 502 | the provider stopped in the middle of a streamed answer | the text received so far is incomplete; ask again |
 

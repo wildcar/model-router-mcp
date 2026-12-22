@@ -22,6 +22,7 @@ const KIND_TITLES = {
   blob: 'файл ответа сохранён',
   cost: 'цена посчитана',
   log: 'записан лог',
+  queue: 'очередь к поставщику',
 };
 
 function retryLine(retry, index, total) {
@@ -64,6 +65,8 @@ function stepLine(step) {
   if (step.kind === 'response') {
     notes.push(step.finish_reason ? `остановка: ${step.finish_reason}` : 'остановка: обычная');
   }
+  if (step.kind === 'queue') notes.push(step.title);
+  if (step.queued_ms) notes.push(`ждала очереди ${ms(step.queued_ms)}`);
   if (step.reason) notes.push(step.reason);
   if (step.error) notes.push(step.error);
   row.appendChild(el('span', notes.filter(Boolean).join(' · '), {

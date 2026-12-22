@@ -2,7 +2,7 @@
 
 **Status:** Accepted (owner, 2026-11-26). Waves A, B and C are implemented
 (2026-11-26 to 2026-11-28), and so are invitations (section 7a) and wave D
-(both 2026-12-02), and wave E (2026-12-23); F and G are not.
+(both 2026-12-02), and waves E and F (both 2026-12-23); G is not.
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -660,6 +660,26 @@ aside from it:
 - **The invitation is shown as the first entry of a project's history** on
   the card, by reference; its thread stays on «Приглашения».
 
+### Wave F as built (2026-12-23)
+
+- **`load_probe` is `none` or `vllm`.** Section 4 also listed `ollama`, and
+  section 5 says why it would do nothing: Ollama publishes no queue.
+- **The probe is asked while holding a slot**, so at most `max_concurrency`
+  requests poll a server, and the line behind them keeps its order.
+- **The probe fails open.** It is a courtesy to the owner; a metrics page that
+  is down must not take the models down too.
+- **The gauge counts the router's own requests as well.** vLLM does not say
+  whose they are. With the cap below the server's parallelism, as section 5
+  asks, the router's requests do not wait there.
+- **`provider_busy` steps over the provider, not the model**, in the fallback
+  ladder: the line is the server's.
+- **The row's priority overrides the caller's**, or a project could put itself
+  ahead of the owner through `extra_params`.
+- **Editing the four settings keeps the adapter.** Rebuilding it closes the
+  client under the requests it is serving, and a cap is tightened exactly when
+  the server is loaded.
+- Built-in providers have a line too, with no cap and no field to set one.
+
 ### BotHub's statement, second reading (2026-12-22)
 
 The statement of 2026-11-26 to 2026-12-22 (33 lines) against the log, plus
@@ -739,8 +759,10 @@ the limit. A price or a factor typed on the row outranks the adapter.
    at all, and whether it doubles in DeepSeek's peak hours («в пик ×2» on the
    site). Each granted model gets its factor from a statement line, or from
    `usage.bothub.caps`, before it is relied on for a limit.
-2. **vLLM's per-request `priority` field** was not found on the documentation
-   pages read; `--scheduling-policy priority` was. The local servers are
+2. **vLLM's per-request `priority` field**: answered on 2026-12-23. vLLM's
+   documentation has it on chat completions («lower means earlier handling;
+   default: 0») and says that a value other than 0 is an error unless the
+   server runs `--scheduling-policy priority`. Still to be tried live. The local servers are
    vLLM (owner's documentation for one, the second expected to match); the
    field is to be tried on one of them once its owner agrees to the flag.
 3. **`router_share`.** Who decides which part of a server's rent belongs to

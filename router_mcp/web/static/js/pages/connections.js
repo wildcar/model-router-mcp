@@ -91,6 +91,24 @@ function moneyCell(provider) {
   };
 }
 
+// The cap and what is behind it right now. A provider nobody capped and
+// nobody is calling has nothing to say.
+function loadCell(provider) {
+  const load = provider.load || { in_flight: 0, waiting: 0 };
+  const parts = [];
+  if (provider.max_concurrency) parts.push(`не больше ${provider.max_concurrency}`);
+  if (load.in_flight) parts.push(`сейчас ${load.in_flight}`);
+  if (load.waiting) parts.push(`ждут ${load.waiting}`);
+  if (provider.load_probe === 'vllm') parts.push('проба vLLM');
+  if (provider.priority !== null && provider.priority !== undefined) {
+    parts.push(`приоритет ${provider.priority}`);
+  }
+  return {
+    text: parts.join(', ') || '—',
+    className: load.waiting ? 'warn' : (parts.length ? '' : 'muted'),
+  };
+}
+
 // --- the dollar in roubles --------------------------------------------------
 function renderFx(fx) {
   const current = fx.current;
@@ -175,6 +193,7 @@ async function load() {
           : 'Запросы уходят за пределы вашей сети',
       },
       moneyCell(provider),
+      loadCell(provider),
       (provider.tasks || provider.modalities).join(', ') || '—',
       { text: modelsBy[provider.id] ?? 0, className: 'num' },
     ]);
@@ -244,6 +263,8 @@ function resetForm() {
   $('row-currency').value = 'USD';
   $('row-factor').value = '';
   $('row-caps').value = '';
+  for (const id of ['row-cap', 'row-wait', 'row-priority']) $(id).value = '';
+  $('row-probe').value = 'none';
   $('row-legend').textContent = 'Новое подключение';
   $('row-save').textContent = 'Добавить';
   $('row-cancel').hidden = true;
@@ -261,6 +282,10 @@ function startEdit(provider) {
   $('row-currency').value = provider.currency || 'USD';
   $('row-factor').value = provider.cost_factor ?? '';
   $('row-caps').value = provider.caps_price ?? '';
+  $('row-cap').value = provider.max_concurrency ?? '';
+  $('row-wait').value = provider.queue_timeout_s ?? '';
+  $('row-probe').value = provider.load_probe || 'none';
+  $('row-priority').value = provider.priority ?? '';
   $('row-legend').textContent = `Подключение ${provider.id}`;
   $('row-save').textContent = 'Сохранить';
   $('row-cancel').hidden = false;
@@ -276,15 +301,25 @@ function syncWords(sync) {
   return `Сервер отвечает, моделей в реестре: ${sync.seen}.`;
 }
 
+// An emptied field takes the setting off: null is a value here, and zero is
+// one too (a priority, or no waiting at all).
+const numberOrNull = (id) => {
+  const typed = String($(id).value).trim();
+  return typed === '' ? null : Number(typed);
+};
+
 async function saveRow() {
   const body = {
     display_name: $('row-name').value.trim(),
     base_url: $('row-url').value.trim(),
     perimeter: $('row-perimeter').value,
     currency: $('row-currency').value,
-    // An emptied field takes the factor off: null is a value here.
-    cost_factor: $('row-factor').value.trim() === '' ? null : Number($('row-factor').value),
-    caps_price: $('row-caps').value.trim() === '' ? null : Number($('row-caps').value),
+    cost_factor: numberOrNull('row-factor'),
+    caps_price: numberOrNull('row-caps'),
+    max_concurrency: numberOrNull('row-cap'),
+    queue_timeout_s: numberOrNull('row-wait'),
+    load_probe: $('row-probe').value || 'none',
+    priority: numberOrNull('row-priority'),
   };
   if ($('row-scope').value) body.catalog_scope = $('row-scope').value;
   const id = $('row-id').value.trim();

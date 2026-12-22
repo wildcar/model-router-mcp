@@ -249,6 +249,19 @@ class ProviderUnavailable(RouterError):
     retriable = True
 
 
+class ProviderBusy(ProviderUnavailable):
+    """No slot on a capped provider in time (ADR-0011, wave F).
+
+    Raised by the router before anything is sent, so the run cost nothing. A
+    subclass of `ProviderUnavailable` because a fallback policy may answer it
+    with a model on another provider, and because waiting does help:
+    `retry_after_s` is about as long as a run on that provider takes.
+    """
+
+    code = "provider_busy"
+    http_status = 503
+
+
 class RateLimited(ProviderUnavailable):
     """The provider refused because the caller is over its rate limit.
 

@@ -14,7 +14,7 @@ and the glossary from `web/labels.py`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from router_mcp import __version__
 from router_mcp.adapters.base import ProviderAdapter
@@ -23,6 +23,9 @@ from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import TASKS, Task, tasks_for
 from router_mcp.storage.database import ROW_ADAPTER
 from router_mcp.web import labels, public_blobs
+
+if TYPE_CHECKING:
+    from router_mcp.routing.queue import ProviderQueue
 
 # The envelope shape the console is written against. The browser sends it back,
 # so a page loaded before a restart cannot keep reading a newer API as if it
@@ -335,6 +338,7 @@ def build(
     adapters: dict[str, ProviderAdapter],
     providers: list[Any],
     enabled_ids: set[str],
+    queue: "ProviderQueue | None" = None,
 ) -> dict[str, Any]:
     """The full capabilities payload."""
     by_task: dict[str, dict[str, Any]] = {}
@@ -409,6 +413,12 @@ def build(
             "currency": p.currency,
             "cost_factor": p.cost_factor,
             "caps_price": p.caps_price,
+            # The queue in front of it, and how full it is now (wave F).
+            "max_concurrency": p.max_concurrency,
+            "queue_timeout_s": p.queue_timeout_s,
+            "load_probe": p.load_probe,
+            "priority": p.priority,
+            "load": queue.load(p.id) if queue is not None else None,
             "tasks": sorted(
                 t.value for t in adapters[p.id].supported_tasks
             ) if p.id in adapters else [],
@@ -475,6 +485,9 @@ def narrowed(payload: dict[str, Any], providers: set[str]) -> dict[str, Any]:
                     # How a run is priced is the operator's: a project is told
                     # what a run cost, and a factor is the gateway's margin.
                     "currency", "cost_factor", "caps_price",
+                    # And so is how busy a server is with other people's work.
+                    "max_concurrency", "queue_timeout_s", "load_probe",
+                    "priority", "load",
                 )
             }
             for row in rows

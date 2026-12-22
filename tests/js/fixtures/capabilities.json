@@ -17,7 +17,15 @@
       "modalities": [
         "chat"
       ],
-      "warnings": []
+      "warnings": [],
+      "max_concurrency": 2,
+      "queue_timeout_s": null,
+      "load_probe": "none",
+      "priority": null,
+      "load": {
+        "in_flight": 2,
+        "waiting": 3
+      }
     },
     {
       "id": "claude-cli",

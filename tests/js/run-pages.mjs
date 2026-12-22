@@ -283,6 +283,8 @@ const ROUTES = {
   'POST /api/v1/invites/7/messages': inviteCard,
   'POST /api/v1/invites/7/approve': { ...inviteCard,
     invite: { ...inviteCard.invite, status: 'approved', state: 'approved', waiting: false } },
+  'POST /api/v1/registry/providers': { id: 'vllm-9', configured: true,
+    sync: { seen: 1, added: 1 } },
   'POST /api/v1/registry/refresh': { providers: [
     { provider_id: 'openrouter', seen: 345, added: 2, updated: 14, deprecated: 1, skipped: null },
     { provider_id: 'deepseek', seen: 0, added: 0, updated: 0, deprecated: 0, skipped: 'not configured' },
@@ -624,6 +626,23 @@ await runPage('connections', 'connections', async (doc, _calls, settleNow) => {
     text(doc, 'fx-current').includes('78,2345')
     && text(doc, 'fx-note').includes('2026-12-02')
     && text(doc, 'fx-note').includes('Банк России'));
+  // Wave F: the cap, and an emptied field that takes a setting off.
+  const field = (id) => doc.getElementById(id);
+  field('row-id').value = 'vllm-9';
+  field('row-name').value = 'Сервер';
+  field('row-url').value = 'http://10.0.0.5:8000/v1';
+  field('row-cap').value = '2';
+  field('row-wait').value = '0';
+  field('row-probe').value = 'vllm';
+  field('row-save').dispatch('click');
+  await settleNow();
+  const made = _calls.find((c) => c.method === 'POST' && c.url.endsWith('/registry/providers'));
+  const row = made ? JSON.parse(made.body) : {};
+  check('подключения: предел, ожидание и проба уходят, пустой приоритет снят',
+    row.max_concurrency === 2 && row.queue_timeout_s === 0 && row.load_probe === 'vllm'
+    && row.priority === null, JSON.stringify(row));
+  check('подключения: загрузка и очередь видны в таблице',
+    body.textContent.includes('не больше 2') && body.textContent.includes('ждут 3'));
   doc.getElementById('fx-value').value = '80';
   doc.getElementById('fx-set').dispatch('click');
   await settleNow();

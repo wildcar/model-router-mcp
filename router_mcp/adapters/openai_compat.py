@@ -18,6 +18,7 @@ import base64
 import json
 import logging
 import math
+import re
 from typing import Any, Callable
 
 import httpx
@@ -54,6 +55,15 @@ IMAGE_TASKS = (Task.TEXT_TO_IMAGE, Task.IMAGE_TO_IMAGE)
 # shared GPU. The chat default of 60 seconds cut such requests off while the
 # server kept working; nginx in front of the router already waits longer.
 READ_TIMEOUT_SECONDS = 300.0
+
+
+# What vLLM publishes on `/metrics`, one line per model and engine. The name is
+# matched to its end: `…_waiting_by_reason` counts the same requests again.
+_VLLM_WAITING_RE = re.compile(
+    r"^vllm:num_requests_waiting(?:\{[^}]*\})?\s+([0-9.eE+-]+)", re.MULTILINE
+)
+# A probe stands in front of every request, so it may not take long itself.
+PROBE_TIMEOUT_SECONDS = 2.0
 
 
 class _StreamedChat:
@@ -188,6 +198,10 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         # Price of a million caps in the row's currency (BotHub). Set: the
         # debit is asked for with every chat request.
         caps_price: float | None = None,
+        # `vllm`: look at the server's own queue before sending (wave F).
+        load_probe: str = "none",
+        # Sent as the request's priority; None sends nothing.
+        priority: int | None = None,
         # For an attachment that arrives as a blob ref without its bytes.
         load_blob: Callable[[str], bytes] | None = None,
         # Tests hand in a transport; production leaves it alone.
@@ -202,6 +216,8 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         self._api_key = api_key
         self._retries = retries
         self._caps_price = caps_price
+        self.load_probe = load_probe
+        self.priority = priority
         self._load_blob = load_blob
         # No default Content-Type: httpx names the right one per request, JSON
         # for a chat and a multipart boundary for an image edit, and a default
@@ -230,6 +246,25 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         """
         return bool(self.base_url) and (self.internal or bool(self._api_key))
 
+    # --- the owner's queue ----------------------------------------------------
+    async def requests_waiting(self) -> int | None:
+        if self.load_probe != "vllm":
+            return None
+        # The metrics live beside the API, not under it: `/metrics`, no `/v1`.
+        url = re.sub(r"/v\d+$", "", self.base_url) + "/metrics"
+        try:
+            response = await self._client.get(url, timeout=PROBE_TIMEOUT_SECONDS)
+            found = _VLLM_WAITING_RE.findall(response.text) if response.is_success else []
+            if found:
+                return round(sum(float(value) for value in found))
+            problem = f"HTTP {response.status_code}, no vllm:num_requests_waiting in it"
+        except (httpx.HTTPError, ValueError, OverflowError) as exc:
+            problem = f"{type(exc).__name__}: {exc}"
+        logger.warning("%s: load probe %s failed: %s", self.name, url, problem)
+        # The caller may read its own timeline, so the address stays in the log.
+        progress.emit("queue", "проба загрузки не ответила, отправляем без неё")
+        return None
+
     # --- chat ---------------------------------------------------------------
     async def generate(self, request: RouterRequest, model: RegistryModel) -> RouterResponse:
         if request.task in IMAGE_TASKS:
@@ -242,6 +277,10 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         for key in merge_params(declared, model):
             if key in request.params:
                 payload[key] = request.params[key]
+        if self.priority is not None:
+            # Last, over anything a caller or the row's defaults said: a
+            # project must not be able to put itself ahead of the owner.
+            payload["priority"] = self.priority
         if self._caps_price is not None:
             own = payload.get("bothub")
             payload["bothub"] = {**(own if isinstance(own, dict) else {}), "include_usage": True}

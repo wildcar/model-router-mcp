@@ -112,7 +112,7 @@ router_mcp/
                openrouter, deepseek, claude_api, codex_image, deepgram, elevenlabs,
                codex_cli, claude_cli
   registry/    RegistryModel + RegistryService (OpenRouter catalog + seed/manual merge)
-  routing/     ModelRouter.resolve + dispatch (cost + logging)
+  routing/     ModelRouter.resolve + dispatch (cost + logging); queue (cap per provider)
   accounting/  compute_cost (per-request / amortized hook)
   storage/     aiosqlite Database (service_providers, registry_models, subscriptions, request_logs)
   blobs/       on-disk blob store (binary payloads)

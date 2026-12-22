@@ -39,6 +39,7 @@ from router_mcp.projects.reports import ReportService
 from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
+from router_mcp.routing.queue import ProviderQueue
 from router_mcp.routing.router import ModelRouter
 from router_mcp.selfupdate.service import UpdateService
 from router_mcp.storage.database import Database
@@ -89,6 +90,8 @@ class AppCore:
     # Providers created in the console (`openai-compat` rows). It adds to and
     # replaces entries of `adapters` while the service runs.
     provider_rows: ProviderRows | None = None
+    # The line in front of each provider: caps, and what is in flight now.
+    queue: ProviderQueue | None = None
     # Runs this process has in flight. Assigned right after construction,
     # because the registry needs the assembled core to dispatch through.
     runs: "RunRegistry | None" = None
@@ -507,7 +510,8 @@ async def build_core(settings: Settings) -> AppCore:
 
     # Providers that are rows: one generic adapter per stored row, into the
     # same dictionary, before anything reads it.
-    provider_rows = ProviderRows(settings, db, adapters, load_blob=blobs.load)
+    queue = ProviderQueue()
+    provider_rows = ProviderRows(settings, db, adapters, load_blob=blobs.load, queue=queue)
     loaded = await provider_rows.load()
     if loaded:
         logger.info("Provider rows loaded: %d", loaded)
@@ -549,7 +553,7 @@ async def build_core(settings: Settings) -> AppCore:
     limits = LimitWatch(db, notifier)
     router = ModelRouter(
         db=db, registry=registry, adapters=adapters, blobs=blobs, defaults=defaults,
-        notifier=notifier, fx=fx, limits=limits,
+        notifier=notifier, fx=fx, limits=limits, queue=queue,
     )
 
     if settings.retired_auth_token:
@@ -577,6 +581,7 @@ async def build_core(settings: Settings) -> AppCore:
         requests=RequestService(db, letters, notify=notifier.request_event),
         letters=letters,
         provider_rows=provider_rows,
+        queue=queue,
         notifier=notifier,
         fx=fx,
         limits=limits,
