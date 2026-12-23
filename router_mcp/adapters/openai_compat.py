@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import re
+import struct
 from typing import Any, Callable
 
 import httpx
@@ -61,6 +62,13 @@ READ_TIMEOUT_SECONDS = 300.0
 # matched to its end: `…_waiting_by_reason` counts the same requests again.
 _VLLM_WAITING_RE = re.compile(
     r"^vllm:num_requests_waiting(?:\{[^}]*\})?\s+([0-9.eE+-]+)", re.MULTILINE
+)
+# Parts of a model id that name an embeddings model. Most catalogs publish ids
+# and nothing else, and one listed as a chat model is offered to chats, which it
+# cannot answer. A guess: the operator's word on the row outranks it.
+_EMBEDS_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:embed[a-z]*|bge|gte|e5|minilm|mpnet|sbert|labse)(?![a-z0-9])",
+    re.IGNORECASE,
 )
 # A probe stands in front of every request, so it may not take long itself.
 PROBE_TIMEOUT_SECONDS = 2.0
@@ -155,6 +163,7 @@ def _image_part(att: Attachment) -> dict[str, Any] | None:
 class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
     supported_tasks = {
         Task.TEXT_TO_TEXT, Task.IMAGE_TO_TEXT, Task.TEXT_TO_IMAGE, Task.IMAGE_TO_IMAGE,
+        Task.TEXT_TO_EMBEDDINGS,
     }
     _CHAT_PARAMS = ("temperature", "max_tokens", "top_p")
     _IMAGE_PARAMS = ("size", "quality", "n")
@@ -166,6 +175,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         Task.IMAGE_TO_TEXT: _CHAT_PARAMS,
         Task.TEXT_TO_IMAGE: _IMAGE_PARAMS,
         Task.IMAGE_TO_IMAGE: _IMAGE_PARAMS,
+        Task.TEXT_TO_EMBEDDINGS: ("dimensions",),
     }
     # The rest of the OpenAI chat schema, forwarded as the caller sent it
     # (ADR-0013). This server speaks that schema, so a program that worked
@@ -269,6 +279,8 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
     async def generate(self, request: RouterRequest, model: RegistryModel) -> RouterResponse:
         if request.task in IMAGE_TASKS:
             return await self._generate_image(request, model)
+        if request.task is Task.TEXT_TO_EMBEDDINGS:
+            return await self._embed(request, model)
         # The row's defaults first, so anything the caller sent lands on top.
         payload: dict[str, Any] = dict(model.default_params)
         payload["model"] = model.model_id
@@ -277,13 +289,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         for key in merge_params(declared, model):
             if key in request.params:
                 payload[key] = request.params[key]
-        if self.priority is not None:
-            # Last, over anything a caller or the row's defaults said: a
-            # project must not be able to put itself ahead of the owner.
-            payload["priority"] = self.priority
-        if self._caps_price is not None:
-            own = payload.get("bothub")
-            payload["bothub"] = {**(own if isinstance(own, dict) else {}), "include_usage": True}
+        self._add_own_fields(payload)
 
         sink = stream.current_sink()
         if sink is not None:
@@ -365,6 +371,117 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
                 failure.spent = response
             raise failure
         return response
+
+    def _add_own_fields(self, payload: dict[str, Any]) -> None:
+        """What the connection itself adds to a request priced by tokens."""
+        if self.priority is not None:
+            # Last, over anything a caller or the row's defaults said: a
+            # project must not be able to put itself ahead of the owner.
+            payload["priority"] = self.priority
+        if self._caps_price is not None:
+            own = payload.get("bothub")
+            payload["bothub"] = {**(own if isinstance(own, dict) else {}), "include_usage": True}
+
+    # --- embeddings ----------------------------------------------------------
+    async def _embed(self, request: RouterRequest, model: RegistryModel) -> RouterResponse:
+        """POST /embeddings: one vector per input, in the order of the inputs."""
+        payload: dict[str, Any] = dict(model.default_params)
+        for key in merge_params(self.SUPPORTED_PARAMS[request.task], model):
+            if key in request.params:
+                payload[key] = request.params[key]
+        payload["model"] = model.model_id
+        payload["input"] = request.inputs if request.inputs else request.text
+        # Numbers, whatever the caller wants to read: not every server knows
+        # `base64`, and the entry point packs the vectors itself.
+        payload["encoding_format"] = "float"
+        self._add_own_fields(payload)
+
+        data = await self._post_json("/embeddings", payload)
+        # A flat list of token ids is one text; any other list is a batch.
+        batch = request.inputs if request.inputs else [request.text]
+        expected = 1 if isinstance(batch[0], int) else len(batch)
+        vectors = self._vectors_of(data.get("data"), expected)
+
+        raw_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        if not raw_usage.get("prompt_tokens") and not raw_usage.get("total_tokens"):
+            # Unmetered, the run would be booked at zero and pass a limit by.
+            tokens = max(1, self._input_tokens(batch))
+            raw_usage = {
+                **raw_usage, "prompt_tokens": tokens, "total_tokens": tokens,
+                "estimated_by_router": True,
+            }
+            progress.emit("usage", "сервер не прислал usage: токены оценены по длине текста")
+        prompt = raw_usage.get("prompt_tokens") or raw_usage.get("total_tokens")
+        reported = self._reported_cost(raw_usage)
+        override, estimate = self._booked_cost(model, reported)
+        response = RouterResponse(
+            task=request.task,
+            provider=self.name,
+            model_id=model.model_id,
+            usage=Usage(
+                prompt_tokens=prompt,
+                total_tokens=raw_usage.get("total_tokens") or prompt,
+                raw=raw_usage,
+            ),
+            embeddings=vectors,
+            raw_meta={
+                "provider_request_id": data.get("id"),
+                "provider_cost_usd": reported,
+                **self._debit(raw_usage),
+            },
+            cost_override_usd=override,
+            cost_is_estimate=estimate,
+        )
+        if vectors is None:
+            logger.warning(
+                "%s embeddings parse miss model=%s expected=%d keys=%s",
+                self.name, model.model_id, expected, sorted(data),
+            )
+            failure = EmptyResponse(
+                f"{self.display_name} did not return one vector for each of "
+                f"{expected} inputs"
+            )
+            failure.spent = response
+            raise failure
+        response.text = json.dumps({"vectors": len(vectors), "dimensions": len(vectors[0])})
+        return response
+
+    @staticmethod
+    def _vectors_of(items: Any, expected: int) -> list[list[float]] | None:
+        """The vectors by their `index`, or None unless each input has one."""
+        found: dict[int, list[float]] = {}
+        for position, item in enumerate(items if isinstance(items, list) else []):
+            if not isinstance(item, dict):
+                return None
+            vector = item.get("embedding")
+            if isinstance(vector, str):
+                # Asked for numbers and got base64 all the same: float32, little-endian.
+                try:
+                    raw = base64.b64decode(vector, validate=True)
+                    vector = list(struct.unpack(f"<{len(raw) // 4}f", raw))
+                except (ValueError, struct.error):
+                    return None
+            if (
+                not isinstance(vector, list) or not vector
+                or not all(isinstance(number, (int, float)) for number in vector)
+            ):
+                return None
+            index = item.get("index")
+            found[index if isinstance(index, int) else position] = vector
+        if sorted(found) != list(range(expected)):
+            return None
+        return [found[index] for index in range(expected)]
+
+    @classmethod
+    def _input_tokens(cls, batch: list[Any]) -> int:
+        """Tokens by length, three characters each, as `_estimated_usage` counts;
+        token ids are counted as they are."""
+        return sum(
+            -(-len(item) // 3) if isinstance(item, str)
+            else cls._input_tokens(item) if isinstance(item, list)
+            else 1
+            for item in batch
+        )
 
     # --- streaming ----------------------------------------------------------
     async def _chat_stream(
@@ -714,7 +831,8 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
 
     @staticmethod
     def _tasks_of(raw: dict[str, Any]) -> tuple[Task, ...]:
-        """Text, plus what the catalog says about pictures when it says it.
+        """Text, plus what the catalog says about pictures when it says it,
+        and embeddings by the catalog's word or by the model's name.
 
         Most servers list an id and nothing else, so the honest default is
         chat. A gateway that publishes OpenRouter's `architecture` block is
@@ -723,6 +841,12 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         arch = raw.get("architecture") if isinstance(raw.get("architecture"), dict) else {}
         inputs = {str(v) for v in (arch.get("input_modalities") or [])}
         outputs = {str(v) for v in (arch.get("output_modalities") or [])}
+        if outputs & {"embeddings", "embedding"}:
+            return (Task.TEXT_TO_EMBEDDINGS,)
+        if not outputs:
+            name = str(raw.get("id") or "")
+            if _EMBEDS_RE.search(name) and "rerank" not in name.lower():
+                return (Task.TEXT_TO_EMBEDDINGS,)
         tasks: list[Task] = []
         if not outputs or "text" in outputs:
             tasks.append(Task.TEXT_TO_TEXT)

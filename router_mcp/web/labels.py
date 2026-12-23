@@ -138,6 +138,12 @@ TASKS: dict[str, dict[str, Any]] = {
         "вопросы задаются в параметре questions",
         "text-to-decisions",
     ),
+    "text-to-embeddings": _t(
+        "Текст в вектор",
+        "Превращает текст в набор чисел для поиска по смыслу. Сами векторы отдаёт "
+        "/v1/embeddings, здесь видно их число и длину",
+        "text-to-embeddings",
+    ),
     "cli": _t("CLI", "Запуск локального движка codex или claude", "cli"),
 }
 

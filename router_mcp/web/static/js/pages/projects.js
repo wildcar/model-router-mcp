@@ -352,6 +352,7 @@ function connectBlock() {
   block.appendChild(el('legend', 'Подключение'));
   const base = `${window.location.origin}/v1`;
   const names = card.openai_models || [];
+  const embedders = card.openai_embedding_models || [];
   const copyable = (text, id, done) => {
     block.appendChild(el('pre', text, { className: 'mono', id }));
     const tools = el('div', undefined, { className: 'row' });
@@ -368,7 +369,13 @@ function connectBlock() {
     'Адрес для программ, написанных под API OpenAI (base URL). Ключом служит токен проекта.',
     { className: 'under' }));
   copyable(base, 'openai-base', 'Адрес скопирован');
+  if (embedders.length) {
+    block.appendChild(el('div',
+      `Для эмбеддингов (/embeddings), поле model: ${embedders.join(', ')}.`,
+      { className: 'under', id: 'openai-embedders' }));
+  }
   if (!names.length) {
+    if (embedders.length) return block;
     block.appendChild(el('p',
       'Проекту не выдано ни одной текстовой модели, поэтому по этому адресу ему пока '
       + 'некого вызвать.', { className: 'hint warn' }));

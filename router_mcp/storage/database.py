@@ -294,7 +294,7 @@ def _model_to_row(m: RegistryModel) -> dict[str, Any]:
         # traffic, and a catalog sync writing this row must not touch it. It is
         # set by `confirm_registry_model` alone.
         #
-        # `input_map`, `extra_params`, `cost_factor` and `price_schedule` are absent for the same
+        # `input_map`, `extra_params`, `tasks_by_hand`, `cost_factor` and `price_schedule` are absent for the same
         # reason, one step further: only a human knows that `garm_img` is the
         # garment, that this upscaler's `scale` is worth exposing, or that the
         # rate doubles between 01:00 and 04:00 UTC — no catalog publishes any of
@@ -361,6 +361,7 @@ def _row_to_model(row: aiosqlite.Row) -> RegistryModel:
             for part in str(_col(row, "extra_params") or "").split(",")
             if part.strip()
         ),
+        tasks_by_hand=bool(_col(row, "tasks_by_hand")),
         provider_routing=_json_object(_col(row, "provider_routing")),
         price_schedule=_price_schedule(_col(row, "price_schedule")),
         description=str(_col(row, "description") or ""),
@@ -551,6 +552,8 @@ class Database(ProjectTables, InviteTables, RequestTables):
                     -- the adapter's declared set. An allowlist, never a
                     -- passthrough; also human-only.
                     extra_params TEXT NOT NULL DEFAULT '',
+                    -- 1: `tasks` was set by a person and a sync keeps it.
+                    tasks_by_hand INTEGER NOT NULL DEFAULT 0,
                     -- JSON: OpenRouter's `provider` routing object for this
                     -- model (which hosts may serve it). Human-only; empty
                     -- means OpenRouter's default spread.
@@ -750,6 +753,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
             # Which of its own knobs this model lets through. Empty everywhere,
             # which is the adapter-only set every existing row had.
             "extra_params": "TEXT NOT NULL DEFAULT ''",
+            "tasks_by_hand": "INTEGER NOT NULL DEFAULT 0",
             # Which OpenRouter hosts may serve the model. Empty everywhere,
             # which is OpenRouter's default spread every existing row had.
             "provider_routing": "TEXT NOT NULL DEFAULT '{}'",
@@ -1310,7 +1314,9 @@ class Database(ProjectTables, InviteTables, RequestTables):
             "price_source_kind", "price_checked_at",
             # Editable because a model's task set is sometimes only knowable by
             # hand: Replicate publishes an input schema, not a task name.
-            "tasks",
+            # With it go the billing groups derived from it and the mark that
+            # keeps a sync off both.
+            "tasks", "modality", "tasks_by_hand",
             # Same reason, for the input properties: the schema lists
             # `human_img` and `garm_img` and never says which is the garment.
             "input_map",

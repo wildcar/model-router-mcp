@@ -549,8 +549,11 @@ class RegistryService:
             # A catalog that now reports tasks correctly overwrites what the
             # migration derived from the coarse group, which is how the OpenRouter
             # rows heal themselves on the next sync.
-            tasks=fresh.tasks or old.tasks,
-            modalities=fresh.modalities or old.modalities,
+            # Unless a person said what the model does.
+            tasks=old.tasks if old.tasks_by_hand else fresh.tasks or old.tasks,
+            modalities=(
+                old.modalities if old.tasks_by_hand else fresh.modalities or old.modalities
+            ),
             capabilities=fresh.capabilities or old.capabilities,
             context_length=fresh.context_length or old.context_length,
             catalog_rank=fresh.catalog_rank,

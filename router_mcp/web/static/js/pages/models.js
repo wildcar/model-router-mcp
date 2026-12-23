@@ -314,6 +314,33 @@ function inputMapFields(model) {
   return box;
 }
 
+// What the model does. A catalog often names an id and nothing else, and the
+// router then goes by the name; this is where a person corrects it.
+function tasksField(model) {
+  const box = el('div', undefined, { className: 'input-map' });
+  box.appendChild(el('h3', 'Задачи модели'));
+  box.appendChild(el('p',
+    `${model.tasks_by_hand ? 'Заданы вручную, каталог их не меняет.' : 'Взяты из каталога или угаданы по имени.'} `
+    + 'Через запятую, например text-to-text или text-to-embeddings. '
+    + 'Пустое поле вернёт задачи из каталога при ближайшей синхронизации.',
+    { className: 'hint' }));
+  const wrap = el('label', undefined, { className: 'price-field' });
+  const input = el('input', undefined, { id: 'edit-tasks' });
+  input.value = (model.tasks || []).join(', ');
+  wrap.appendChild(input);
+  box.appendChild(wrap);
+  return box;
+}
+
+// Null when nothing was changed: sending the catalog's own list back would
+// mark it as set by hand and freeze it.
+function readTasks(model) {
+  const input = $('edit-tasks');
+  if (!input) return null;
+  const names = input.value.split(',').map((s) => s.trim()).filter(Boolean);
+  return names.join() === (model.tasks || []).join() ? null : names;
+}
+
 // This model's own knobs. One text field rather than six: the names come from
 // the model's page at the provider and there is no list to offer.
 function extraParamsField(model) {
@@ -643,6 +670,7 @@ function select(model) {
   card.appendChild(priceScheduleFields(model));
 
   if (takesImages(model)) card.appendChild(inputMapFields(model));
+  card.appendChild(tasksField(model));
   card.appendChild(extraParamsField(model));
   if (model.service_provider === 'openrouter') card.appendChild(providerRoutingField(model));
   const connection = (caps?.providers || []).find((p) => p.id === model.service_provider);
@@ -834,6 +862,7 @@ async function save(model) {
   const compute = computeField && computeField.value !== ''
     ? Number(computeField.value) : null;
   const extra = readExtraParams();
+  const tasks = readTasks(model);
   const routing = readProviderRouting();
   const defaults = readDefaultParams();
   const factor = readCostFactor();
@@ -853,6 +882,7 @@ async function save(model) {
       // a map the operator never saw.
       ...($('edit-role-image') ? { input_map: readInputMap() } : {}),
       ...(extra === null ? {} : { extra_params: extra }),
+      ...(tasks === null ? {} : { tasks }),
       // Only when drawn (OpenRouter rows); an empty field clears the pinning.
       ...(routing === null ? {} : { provider_routing: routing }),
       // Only when drawn (connections made in the console); empty clears it.

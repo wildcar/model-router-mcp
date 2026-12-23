@@ -257,6 +257,9 @@ class RegistryModel:
     # a passthrough — a name the model's schema has no property for is dropped
     # and reported, exactly like a declared one.
     extra_params: tuple[str, ...] = ()
+    # The operator set `tasks` on this row. Most catalogs name an id and nothing
+    # else, so an adapter guesses; a sync then leaves the human's answer alone.
+    tasks_by_hand: bool = False
     # OpenRouter's `provider` routing object, sent as-is with every request to
     # this model, e.g. `{"only": ["novita/fp8", "phala/fp8"]}`. OpenRouter
     # spreads a model across every host that serves it, and the hosts' prices

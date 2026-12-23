@@ -42,7 +42,7 @@ client.chat.completions.create(
 )
 ```
 
-`GET /v1/models` and `POST /v1/chat/completions` are served, with `stream`,
+`GET /v1/models`, `POST /v1/embeddings` and `POST /v1/chat/completions` are served, the last with `stream`,
 `tools` and `response_format`. The project's grant, its monthly limit and the
 journal apply as on the other two APIs. Streaming and function calls need the
 model to be on an OpenAI-compatible connection («Подключения» in the console);

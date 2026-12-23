@@ -153,6 +153,10 @@ function requestTab(run, labels) {
     pane.appendChild(el('pre', req.text));
   }
 
+  if (req.inputs && req.inputs.length) {
+    pane.appendChild(el('h4', `Тексты для векторов, всего ${req.inputs_count}`));
+    pane.appendChild(el('pre', JSON.stringify(req.inputs, null, 2)));
+  }
   // A chat history is not a prompt: the roles are what explains the answer.
   if (req.messages && req.messages.length) {
     pane.appendChild(el('h4', `Сообщения ${req.messages.length}`));

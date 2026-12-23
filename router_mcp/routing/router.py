@@ -63,6 +63,7 @@ from router_mcp.domain.messages import (
 )
 from router_mcp.domain import progress
 from router_mcp.domain.modality import Modality
+from router_mcp.domain.task import Task
 from router_mcp.projects.limits import Budget, LimitWatch
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
@@ -178,6 +179,9 @@ def _answer_text(response: RouterResponse) -> str | None:
 # open, and binary payloads do not go into SQLite at all.
 _MESSAGES_BUDGET = 60_000
 _PARAMS_BUDGET = 20_000
+# Of texts sent to be embedded. Small: indexing a document base makes thousands
+# of such rows, and each batch may be megabytes.
+_INPUTS_BUDGET = 4_000
 _BLOB_HEAD = 64
 _MAX_ITEMS = 100
 _MAX_DEPTH = 8
@@ -411,6 +415,8 @@ class ModelRouter:
         `allow_sync=False` keeps the dry run off the network — see `explain`.
         """
         policy = request.fallback or FallbackPolicy()
+        if request.task is Task.TEXT_TO_EMBEDDINGS:
+            self._one_embedder(request, policy)
         enabled = await self._db.get_enabled_provider_ids()
         # Read once per plan. Everything below — the pinned pair, the scan, the
         # ladder — is bounded by it, so no branch can step outside (ADR-0011).
@@ -555,6 +561,28 @@ class ModelRouter:
         if request.required_params or request.openai_messages:
             attempts = self._honouring(request, attempts)
         return attempts
+
+    @staticmethod
+    def _one_embedder(request: RouterRequest, policy: FallbackPolicy) -> None:
+        """Vectors come from the model the caller named or not at all.
+
+        Two models' vectors cannot be compared. An index filled by one and
+        searched with the other answers without an error and finds the wrong
+        things, so neither a substitute nor a choice made here is a service.
+        """
+        if not request.model_id:
+            raise BadRequest(
+                "Embeddings need a model by name: vectors of different models "
+                "cannot be compared, so the router does not choose one",
+                hint={"kind": "bad_param", "param": "model"},
+            )
+        if policy.enabled:
+            raise BadRequest(
+                "`fallback` is not available for embeddings: vectors of another "
+                "model cannot be compared with the ones already stored",
+                model_id=request.model_id,
+                hint={"kind": "bad_param", "param": "fallback"},
+            )
 
     @staticmethod
     def _honouring(request: RouterRequest, attempts: list[Attempt]) -> list[Attempt]:
@@ -1320,11 +1348,14 @@ class ModelRouter:
                 "source": "computed" if model.price_is_verified else "estimated",
                 "assumption": spec.per_unit + peak,
             }
-        text = request.text or json.dumps(request.messages or [], ensure_ascii=False)
+        text = request.text or json.dumps(
+            request.messages or request.inputs or [], ensure_ascii=False
+        )
         # Four characters to a token is the usual rule of thumb; it is a rough
         # figure and the screen says so rather than implying precision.
         prompt_tokens = max(1, len(text) // 4)
-        completion_tokens = _ASSUMED_COMPLETION_TOKENS
+        embeds = request.task is Task.TEXT_TO_EMBEDDINGS
+        completion_tokens = 0 if embeds else _ASSUMED_COMPLETION_TOKENS
         value = (
             prompt_tokens * model.prompt_price + completion_tokens * model.completion_price
         )
@@ -1332,8 +1363,8 @@ class ModelRouter:
             "value": value,
             "source": "computed" if model.price_is_verified else "estimated",
             "assumption": (
-                f"промпт ≈{prompt_tokens} токенов (по длине текста), "
-                f"ответ {completion_tokens} токенов{peak}"
+                f"промпт ≈{prompt_tokens} токенов (по длине текста)"
+                + ("" if embeds else f", ответ {completion_tokens} токенов") + peak
             ),
         }
 
@@ -1782,6 +1813,10 @@ class ModelRouter:
             "text_truncated": bool(text and len(text) > _TEXT_TRUNCATE),
             "messages": messages,
             "dropped_messages": dropped_messages,
+            "inputs": (
+                _Snapshot(_INPUTS_BUDGET).copy(request.inputs) if request.inputs else None
+            ),
+            "inputs_count": len(request.inputs) if request.inputs else None,
             "params": _Snapshot(_PARAMS_BUDGET).copy(dict(request.params or {})),
             "fallback": (
                 {
@@ -1836,6 +1871,11 @@ class ModelRouter:
                 kept = _Snapshot(_MESSAGES_BUDGET)
                 messages = [kept.copy(m) for m in request.messages[:_MAX_MESSAGES]]
             return json.dumps(messages, ensure_ascii=False)[:_TEXT_TRUNCATE]
+        if request.inputs:
+            inputs = (snapshot or {}).get("inputs")
+            if inputs is None:
+                inputs = _Snapshot(_INPUTS_BUDGET).copy(request.inputs)
+            return json.dumps(inputs, ensure_ascii=False)[:_TEXT_TRUNCATE]
         return None
 
     async def _price(

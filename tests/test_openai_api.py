@@ -229,10 +229,10 @@ def test_the_door_takes_a_project_token_and_answers_in_openais_error_shape(clien
 
 
 def test_the_rest_of_openais_api_is_a_404_in_the_same_shape(client, door):
-    missing = client.post("/v1/embeddings", json={"model": "x", "input": "y"}, headers=door["headers"])
+    missing = client.post("/v1/audio/speech", json={"model": "x", "input": "y"}, headers=door["headers"])
     assert missing.status_code == 404
     error = missing.json()["error"]
-    assert error["type"] == "not_found_error" and "/v1/embeddings" in error["message"]
+    assert error["type"] == "not_found_error" and "/v1/audio/speech" in error["message"]
 
 
 # --- models -------------------------------------------------------------------

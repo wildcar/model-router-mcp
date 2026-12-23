@@ -67,6 +67,10 @@ class Task(str, Enum):
     # questions in one call. Spelled the way OpenRouter names the modality
     # (`text->decisions`); the first model is TypeSafe's Jev.
     TEXT_TO_DECISIONS = "text-to-decisions"
+    # Vectors for a search index. HuggingFace calls it `feature-extraction`,
+    # which names a stage of a pipeline and not what a caller asks for; this is
+    # OpenRouter's spelling of the modality (`text->embeddings`).
+    TEXT_TO_EMBEDDINGS = "text-to-embeddings"
     # The outlier: running a local agent CLI is not a media transform at all.
     # Kept in the same enum because it is a thing a caller asks for and a thing
     # a model row declares; `is_media_transform=False` marks it so anything
@@ -166,6 +170,9 @@ TASKS: dict[Task, TaskSignature] = {
     # over structured); the answers come back as JSON text. Billed like chat:
     # the provider prices input tokens and gives the output away.
     Task.TEXT_TO_DECISIONS: _sig([Media.TEXT], [Media.TEXT], Modality.CHAT),
+    # Numbers, like the decisions above: no medium of their own, and what a
+    # screen shows of them is a line of text with their count and length.
+    Task.TEXT_TO_EMBEDDINGS: _sig([Media.TEXT], [Media.TEXT], Modality.CHAT),
     Task.CLI: _sig([Media.TEXT], [Media.TEXT], Modality.CLI, is_media_transform=False),
 }
 

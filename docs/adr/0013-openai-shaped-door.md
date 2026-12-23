@@ -3,8 +3,8 @@
 **Status:** Accepted. The owner asked for the door on 2026-12-21 and named the
 goal; the design below is the agent's and has not been reviewed by the owner
 yet. Chat and models are implemented and checked with the official OpenAI
-client against a local Ollama; the rest of OpenAI's API (embeddings, images,
-audio) is not.
+client against a local Ollama, embeddings since 2026-12-23 (section 10); the
+rest of OpenAI's API (images, audio) is not.
 **Date:** 2026-12-21
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/web/openai_api.py` (the routes) and
@@ -227,6 +227,29 @@ spaces. Lists are cut at a hundred items, and the copy of `messages` and of
 built from that copy. The picture itself is not kept: a `/v1` request cannot
 be replayed from the journal with its picture.
 
+### 10. Embeddings (2026-12-23)
+
+`POST /v1/embeddings` runs a task of its own, `text-to-embeddings`, on
+`openai-compat` connections. Three things differ from a chat.
+
+**No substitute.** An index filled by one model and searched with another
+answers without an error and finds the wrong things. A policy that allows a
+substitute is refused, and the router never picks the model itself.
+
+**The model is known by its name.** Ollama and BotHub list embedding models as
+bare ids beside chat ones, so they were chat rows. The adapter now reads the
+id, and the operator can set a row's tasks by hand, which a sync keeps. The
+alternative, asking the operator to mark every one, leaves an unpinned chat
+free to land on an unmarked row.
+
+**The vectors are not kept.** The journal has their count and length and at
+most 4000 characters of the input. OpenAI's client asks for `base64` unless
+told otherwise; the router asks the provider for numbers and packs them itself,
+because not every server knows the format.
+
+Not done: OpenRouter's own embeddings endpoint (its models are not in the
+catalog the router reads), reranking.
+
 ## Consequences
 
 - A service on the OpenAI API moves by changing the base URL and the key,
@@ -254,16 +277,14 @@ be replayed from the journal with its picture.
 
 Not done, in the order they are likely to be asked for:
 
-1. `POST /v1/embeddings`. The router has no embeddings task at all (an open
-   question since wave B).
-2. `POST /v1/images/generations`, `/v1/audio/transcriptions`,
+1. `POST /v1/images/generations`, `/v1/audio/transcriptions`,
    `/v1/audio/speech`. The tasks exist; the routes are a mapping each.
-3. Function calls and streaming on the built-in `openrouter`, `deepseek` and
+2. Function calls and streaming on the built-in `openrouter`, `deepseek` and
    `claude-api` adapters.
-4. A name of the project's own for a pair (an alias), so the operator can move
+3. A name of the project's own for a pair (an alias), so the operator can move
    an application to another model without touching the application.
-5. CORS, for a client that calls from a browser.
-6. The picture of a `/v1` request in the blob store, so the row can be replayed.
+4. CORS, for a client that calls from a browser.
+5. The picture of a `/v1` request in the blob store, so the row can be replayed.
 
 ## Alternatives considered
 

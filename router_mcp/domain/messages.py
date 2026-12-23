@@ -229,6 +229,9 @@ class RouterRequest:
     # (`plain_text_messages`), and a history plain text cannot carry is
     # refused for it before the call (ADR-0013).
     openai_messages: bool = False
+    # What to embed, as OpenAI's `input` has it when it is a list: strings,
+    # token ids, or lists of token ids. A single string travels in `text`.
+    inputs: list[Any] | None = None
 
     @property
     def modality(self) -> Modality:
@@ -255,6 +258,9 @@ class RouterResponse:
     # no text at all, which is not an empty response (ADR-0013).
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
+    # One vector per input, in the order of the inputs. `text` then says how
+    # many and how long: the journal and the console show that, never these.
+    embeddings: list[list[float]] | None = None
     raw_meta: dict[str, Any] = field(default_factory=dict)
     # Optional provider-reported cost (e.g. claude CLI total_cost_usd); when set
     # it overrides registry-based cost computation.

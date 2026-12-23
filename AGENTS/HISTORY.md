@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-23 · эмбеддинги: POST /v1/embeddings
+- What: задача `text-to-embeddings` у подключений `openai-compat` и вход в формате OpenAI; подмены модели нет, векторы в журнал не пишутся; модель узнаётся по имени, задачи строки можно задать на карточке (`tasks`, `tasks_by_hand`), синхронизация их не трогает.
+- Why: владелец выбрал эмбеддинги следующим шагом.
+- Files: router_mcp/{adapters/openai_compat.py,web/openai_api.py,routing/router.py,web/api.py,domain/task.py}, router_mcp/web/static/js/pages/{models,projects}.js, tests/test_embeddings.py, docs/adr/0013-openai-shaped-door.md
+- Next: выкладка на обе установки, запрос к BotHub, затем картинки на `/v1` или волна G.
+
 ## 2026-12-23 · волны E и F на обеих установках, пробная заявка пройдена
 - What: владелец одобрил заявку №1, письма дошли; `gemma4:12b-it-qat` отвечает проекту `invite-check` по `/v1`. Личный сервер обновил владелец.
 - Why: завершение выкладки; ожидание 30 с у Ollama владелец пока оставил.

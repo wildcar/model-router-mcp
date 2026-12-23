@@ -280,6 +280,9 @@ def _request(
         "text_truncated": bool(snap.get("text_truncated")),
         "messages": snap.get("messages"),
         "dropped_messages": snap.get("dropped_messages") or 0,
+        # A batch sent to be embedded: the first of it, and how many there were.
+        "inputs": snap.get("inputs"),
+        "inputs_count": snap.get("inputs_count"),
         "params": snap.get("params") or {},
         # What the caller asked for; the pair that ran is on `model`.
         "model_id": snap.get("model_id"),

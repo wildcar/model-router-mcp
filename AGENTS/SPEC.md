@@ -104,6 +104,7 @@ on it; adapters never touch storage/mcp directly.
 52. ✅ A caller without access is bounded before any token is checked: per client address the nginx template limits requests (`/mcp` and the API; the sign-in page and invitation links separately) and connections, and the application counts unknown tokens and stops looking them up, while a live token from the same address still passes. See «Who is calling» and «Deployment».
 53. ✅ The service is updated from the console: «Обзор» shows the commit that runs, asks the repository what is new, and one button moves the installation to the head of its branch — fetched, fast-forwarded, import-checked, restarted, and put back if it does not answer `/health`. The work is done by a separate process, never by the web process itself. See «Update from the console (53)».
 54. ✅ An OpenAI-compatible API on `/v1`: `GET /v1/models` and `POST /v1/chat/completions`, with `stream`, `tools` and `response_format`, behind the same project token, grant, limit and journal. A client written for OpenAI changes its base URL and key. Streaming and function calls are real on `openai-compat` connections; the built-in adapters answer text, whole. See «The OpenAI-compatible API (54)». [ADR-0013]
+55. ✅ Embeddings: the task `text-to-embeddings` on `openai-compat` connections and `POST /v1/embeddings` in OpenAI's shape, behind the same token, grant, limit, queue and journal. The model is always the one the caller named. See «Embeddings (55)». [ADR-0013]
 55. ✅ A project's contact may get a summary by mail, daily or weekly: requests, failures, tokens and roubles by model for the last finished period. Off unless the operator turns it on. See «Summary letters (55)».
 
 ## Tasks, media and billing groups (30)
@@ -129,6 +130,7 @@ and belongs to exactly one billing group:
 | `text-to-video` | text | | video | `video` |
 | `image-to-video` | image | text | video | `video` |
 | `text-to-decisions` | text | | text | `chat` |
+| `text-to-embeddings` | text | | text (vectors) | `chat` |
 | `cli` | text | | text | `cli` |
 
 `domain/task.py` owns the table. `validate_task_inputs()` is the single check that
@@ -737,15 +739,15 @@ are: described by the code and the settings, only switched on and off.
   requested as a stream and relayed chunk by chunk.
 - **Catalog** (`GET /models`): ids, `context_length` / `max_model_len` when
   given, tasks from an OpenRouter-shaped `architecture` block when given, else
-  `text-to-text`. Rows of an `internal` provider are free as a fact (zero
+  embeddings or `text-to-text` by the id (55). Rows of an `internal` provider are free as a fact (zero
   rates, confirmed provenance), so they take part in automatic selection and
   their runs are `computed` at zero. Rows of an `external` one carry no price
   (`unknown`) until an operator types one.
 - **A mirrored catalog lists everything the server holds.** A server that
-  keeps embedding or OCR models beside chat ones (an Ollama) lists them all as
-  plain ids, and with `full` each becomes a free `text-to-text` row: an
-  unpinned chat was routed to an embedding model on the first installation
-  that had one. The operator retires such rows, and the retirement holds (next
+  keeps OCR models beside chat ones (an Ollama) lists them all as plain ids,
+  and with `full` each becomes a free `text-to-text` row an unpinned chat may
+  be routed to. So did embedding models until (55); one whose id does not say
+  what it is still does, until its tasks are set by hand. The operator retires such rows, and the retirement holds (next
   item); `browse` is the other way, where nothing is stored until adopted. The
   form says so.
 - **An operator's retirement holds in every scope.** «Снять с учёта» in the
@@ -1300,9 +1302,10 @@ the project token. The door takes a project token only.
 
 | Route | Answers |
 |---|---|
-| `GET /v1/models` | `{object: "list", data: [...]}`: the granted, live rows that declare `text-to-text` or `image-to-text`. Each has OpenAI's `id`, `object`, `created`, `owned_by` and the router's `provider`, `model_id`, `display_name`, `tasks`, `context_length` |
+| `GET /v1/models` | `{object: "list", data: [...]}`: the granted, live rows that declare `text-to-text`, `image-to-text` or `text-to-embeddings`. Each has OpenAI's `id`, `object`, `created`, `owned_by` and the router's `provider`, `model_id`, `display_name`, `tasks`, `context_length` |
 | `GET /v1/models/{name}` | one of them; 404 for a name the project does not hold |
 | `POST /v1/chat/completions` | a `chat.completion`, or with `stream: true` server-sent `chat.completion.chunk` events closed by `data: [DONE]` |
+| `POST /v1/embeddings` | a `list` of `embedding` objects, see below (55) |
 | anything else under `/v1` | 404 `not_found` |
 
 - **A model's name** is the registry id. An id served by two of the project's
@@ -1369,7 +1372,45 @@ the project token. The door takes a project token only.
   never the bytes, and a parameter above 8000 characters of JSON as its size.
   An answer of function calls is stored as their JSON in the answer's text.
 
-Not served: embeddings, images, audio, the Responses API, CORS.
+Not served: images, audio, the Responses API, CORS.
+
+### Embeddings (55)
+
+Task `text-to-embeddings`, billed in the `chat` group by prompt tokens. Only
+`openai-compat` connections run it (`POST <base>/embeddings`). The vectors
+leave through `POST /v1/embeddings` alone; there is no MCP tool, because a
+vector is of no use in a model's context.
+
+- **The request.** `model` and `input` are required. `input` is a string, a
+  list of strings, a list of token ids or a list of such lists, as OpenAI has
+  it, at most 2048 items, and is forwarded as sent. `dimensions` is forwarded
+  and required (a model that would drop it is refused). `encoding_format` is
+  `float` or `base64` and is served by the router: the provider is always asked
+  for `float`. `user` is `external_user_id`. The journal row has
+  `tool = "v1/embeddings"`.
+- **No substitution.** Vectors of two models cannot be compared, so an answer
+  from another model would silently spoil the caller's index. `fallback` other
+  than `off` is refused with 400, and so is a request that names no model, on
+  every entry point.
+- **The answer.** `data[i] = {object: "embedding", index, embedding}` in the
+  order of `input`; `usage` has `prompt_tokens` and `total_tokens`; `x_router`
+  and the headers are those of a chat answer. An answer with another number of
+  vectors than there were inputs is `empty_response`. A server that sends no
+  usage is booked by an estimate, as a stream is.
+- **The journal** never holds a vector. The answer's text is
+  `{"vectors": n, "dimensions": d}`, and so is the text of a `Run` made through
+  `/api/v1/runs` or the console. Of the input at most 4000 characters are kept,
+  with the number of items: indexing makes thousands of such rows.
+- **Which model is one.** A catalog that names its outputs is believed
+  (`architecture.output_modalities` with `embeddings`). Most name an id and
+  nothing else, and then the id is read: a part of it that is `embed…`, `bge`,
+  `gte`, `e5`, `minilm`, `mpnet`, `sbert`, `labse`, and no `rerank`. Such a row
+  declares `text-to-embeddings` only, so an unpinned chat can no longer land on
+  it. Where the guess is wrong the operator sets the tasks on the model's card:
+  `PATCH /api/v1/registry/models/{provider}/{model_id}` with `tasks`, out of
+  those the connection's adapter runs. Tasks set by hand
+  (`tasks_by_hand: true`) survive every sync; `tasks: []` gives them back to
+  the catalog, whose set returns with the next sync.
 
 ### Web search (normalized `web_search`)
 

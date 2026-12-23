@@ -44,13 +44,13 @@ def public_base(request: Request) -> str:
 def llms_txt(base: str) -> str:
     return f"""# Model Router
 
-> An MCP server (Streamable HTTP), a REST API and an OpenAI-compatible API that route requests to AI models: chat, images, speech. Every call needs a project token; this page is the only thing readable without one.
+> An MCP server (Streamable HTTP), a REST API and an OpenAI-compatible API that route requests to AI models: chat, embeddings, images, speech. Every call needs a project token; this page is the only thing readable without one.
 
 ## Connect
 
 - MCP endpoint: `{base}/mcp` (Streamable HTTP)
 - REST API: `{base}/api/v1`
-- OpenAI-compatible API: `{base}/v1` as the base URL and the project token as the API key, in any client written for OpenAI. It answers `GET /models` and `POST /chat/completions`, with `stream`, `tools` and `response_format`.
+- OpenAI-compatible API: `{base}/v1` as the base URL and the project token as the API key, in any client written for OpenAI. It answers `GET /models`, `POST /chat/completions` with `stream`, `tools` and `response_format`, and `POST /embeddings`.
 - Authorization: the header `Authorization: Bearer <project token>` on every request, on all three. A token is static and looks like `mrp_…`.
 - There is no OAuth and no client registration: `{base}/.well-known/*` answers 404. Put the header into the client's configuration.
 

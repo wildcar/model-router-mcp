@@ -1591,6 +1591,10 @@ class ModelPatch(BaseModel):
     # This model's own knobs, on top of the adapter's declared set. `[]` clears
     # it, for the same reason `input_map: {}` does.
     extra_params: list[str] | None = None
+    # What the model does, when the catalog has it wrong or does not say. Out
+    # of the tasks its adapter runs; a sync then leaves them alone. `[]` gives
+    # them back to the catalog.
+    tasks: list[str] | None = None
     # A JSON object merged into the provider payload under whatever the caller
     # sent, e.g. `{"chat_template_kwargs": {"enable_thinking": false}}`. `{}`
     # clears it. Read by the `openai-compat` adapter.
@@ -1612,6 +1616,31 @@ class ModelPatch(BaseModel):
     revision: int | None = None
     # Drop the local price and take the catalog's again on the next sync.
     revert_price: bool = False
+
+
+def _tasks_by_hand(core, model: RegistryModel, names: list[str]) -> dict[str, Any]:
+    """The columns an operator's word on a model's tasks writes."""
+    if not names:
+        # The old set stays until the next sync: only the catalog knows its own.
+        return {"tasks_by_hand": 0}
+    try:
+        tasks = tuple(dict.fromkeys(Task.from_str(name) for name in names))
+    except ValueError as exc:
+        raise BadRequest(str(exc)) from exc
+    adapter = core.adapters.get(model.service_provider_id)
+    if adapter is not None:
+        foreign = [t.value for t in tasks if t not in adapter.supported_tasks]
+        if foreign:
+            raise BadRequest(
+                f"Поставщик {model.service_provider_id} не выполняет: {', '.join(foreign)}. "
+                f"Доступны: {', '.join(sorted(t.value for t in adapter.supported_tasks))}"
+            )
+    groups = dict.fromkeys(task.billing_group.value for task in tasks)
+    return {
+        "tasks": ",".join(task.value for task in tasks),
+        "modality": ",".join(groups),
+        "tasks_by_hand": 1,
+    }
 
 
 @api_router.patch("/registry/models/{service_provider_id}/{model_id:path}")
@@ -1687,6 +1716,9 @@ async def api_patch_model(
             )
         cleaned = {k: str(v).strip() for k, v in body.input_map.items() if str(v).strip()}
         fields["input_map"] = json.dumps(cleaned, ensure_ascii=False)
+
+    if body.tasks is not None:
+        fields.update(_tasks_by_hand(core, model, body.tasks))
 
     if "cost_factor" in body.model_fields_set:
         # Not a price of the registry, so outside both price branches and
@@ -1798,6 +1830,13 @@ async def api_add_manual_model(body: ManualModelBody) -> dict[str, Any]:
         description=body.description or "",
     )
     await core.db.upsert_registry_model(model)
+    if tasks and tasks != (Task.TEXT_TO_TEXT,):
+        # Named on purpose (the form's own default is text): the next sync would
+        # otherwise put back what the catalog guesses from the id.
+        marked = await core.db.update_registry_model(
+            body.service_provider_id, body.model_id, {"tasks_by_hand": 1}
+        )
+        model = marked or model
     if body.description:
         # The upsert leaves the human-only columns alone (a sync must not erase
         # them), so the text a human typed just now is written separately.
@@ -1896,7 +1935,7 @@ async def _project_card(project_id: str) -> dict[str, Any]:
             "last": await core.db.last_project_report(project_id),
         },
         # The names a client of `/v1` writes in `model`.
-        "openai_models": await _openai_names(project),
+        **await _openai_names(project),
         # Granted models whose spend cannot reach the limit: the connection
         # debits roubles, and nobody said what its dollar figure is worth for
         # this model. Their runs are booked `unpriced`.
@@ -1926,15 +1965,23 @@ async def _invite_line(project_id: str) -> dict[str, Any] | None:
     }
 
 
-async def _openai_names(project: ProjectRecord) -> list[str]:
+async def _openai_names(project: ProjectRecord) -> dict[str, list[str]]:
     # Imported here: `openai_api` is built on this module.
-    from router_mcp.web.openai_api import chat_models, listed
+    from router_mcp.web.openai_api import CHAT_TASKS, listed, served_models
 
     caller = Caller(
         project_id=project.id, name=project.name, all_models=project.all_models,
         perimeter_only=project.perimeter_only,
     )
-    return list(listed(await chat_models(caller)))
+    names = listed(await served_models(caller))
+    return {
+        "openai_models": [
+            name for name, m in names.items() if any(t in m.tasks for t in CHAT_TASKS)
+        ],
+        "openai_embedding_models": [
+            name for name, m in names.items() if Task.TEXT_TO_EMBEDDINGS in m.tasks
+        ],
+    }
 
 
 async def _unfactored(models: list[dict[str, Any]]) -> list[dict[str, str]]:

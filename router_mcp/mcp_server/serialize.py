@@ -18,6 +18,8 @@ def model_to_dict(m: RegistryModel) -> dict[str, Any]:
         "display_name": m.display_name,
         "tasks": [task.value for task in m.tasks],
         "modalities": [mod.value for mod in m.modalities],
+        # True when the operator set `tasks` and no catalog rewrites them.
+        "tasks_by_hand": m.tasks_by_hand,
         "capabilities": list(m.capabilities),
         "tier": m.tier,
         "prompt_price": m.prompt_price,

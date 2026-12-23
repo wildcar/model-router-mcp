@@ -3,7 +3,7 @@
 A program written against `https://api.openai.com/v1`, or against a gateway
 that copies it, changes two settings, the base URL and the key, and keeps
 working: `GET /v1/models`, `POST /v1/chat/completions` with and without
-`stream`.
+`stream`, `POST /v1/embeddings`.
 
 Nothing is decided here. A request is translated into a `RouterRequest` and
 goes through `ModelRouter.dispatch` like one from `/mcp` or `/api/v1`, so the
@@ -16,7 +16,9 @@ and the router's own facts beside them under `x_router`.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import struct
 import time
 from collections import Counter
 from datetime import datetime
@@ -44,6 +46,12 @@ openai_router = APIRouter(prefix=OPENAI_PREFIX, dependencies=[Depends(api_gate)]
 # What this door can run: a conversation, with or without pictures in it.
 CHAT_TASKS = (Task.TEXT_TO_TEXT, Task.IMAGE_TO_TEXT)
 
+# What `GET /v1/models` lists: every row some route here can run.
+SERVED_TASKS = (*CHAT_TASKS, Task.TEXT_TO_EMBEDDINGS)
+
+# OpenAI's own bound on one embeddings request.
+MAX_INPUTS = 2048
+
 # Body fields this layer reads itself; everything else is a model parameter.
 _OWN_FIELDS = ("model", "messages", "stream", "stream_options", "user", "n", "fallback")
 
@@ -67,13 +75,13 @@ def _bad(message: str, param: str) -> BadRequest:
 # --- models -------------------------------------------------------------------
 
 
-async def chat_models(caller: Caller | None = None) -> list[RegistryModel]:
-    """The caller's live rows that can hold a conversation. `caller` is for
-    the operator's card of a project; a request speaks for itself."""
+async def served_models(caller: Caller | None = None) -> list[RegistryModel]:
+    """The caller's live rows that a route here can run. `caller` is for the
+    operator's card of a project; a request speaks for itself."""
     core = get_core()
     models = await core.registry.get_models(allow_sync=False)
     models = _narrowed(models, await core.router.grant(caller), await core.router.fence(caller))
-    return [m for m in models if any(task in m.tasks for task in CHAT_TASKS)]
+    return [m for m in models if any(task in m.tasks for task in SERVED_TASKS)]
 
 
 def listed(models: list[RegistryModel]) -> dict[str, RegistryModel]:
@@ -126,7 +134,7 @@ def _model_object(name: str, model: RegistryModel) -> dict[str, Any]:
 @openai_router.get("/models")
 @project_api
 async def list_models() -> dict[str, Any]:
-    names = listed(await chat_models())
+    names = listed(await served_models())
     return {
         "object": "list",
         "data": [_model_object(name, model) for name, model in names.items()],
@@ -136,7 +144,7 @@ async def list_models() -> dict[str, Any]:
 @openai_router.get("/models/{name:path}")
 @project_api
 async def get_model(name: str) -> dict[str, Any]:
-    names = listed(await chat_models())
+    names = listed(await served_models())
     model = names.get(name)
     if model is None:
         # Both spellings of a row are accepted in a request, so both are here.
@@ -172,7 +180,7 @@ async def _pair_of(
     is handed on as it came, and the router says what is wrong with it.
     """
     if names is None:
-        names = listed(await chat_models())
+        names = listed(await served_models())
     row = names.get(name)
     if row is not None:
         return row.model_id, row.service_provider_id
@@ -368,6 +376,95 @@ async def chat_completions(http_request: Request):
     return JSONResponse(_completion(name, result), headers=_headers(result.log_id))
 
 
+# --- embeddings ---------------------------------------------------------------
+
+
+def _inputs(value: Any) -> list[Any] | str:
+    """OpenAI's `input`, checked for shape only: what a text may hold is the
+    provider's to say."""
+    if isinstance(value, str) and value:
+        return value
+
+    def tokens(item: Any) -> bool:
+        return isinstance(item, list) and bool(item) and all(type(t) is int for t in item)
+
+    if isinstance(value, list) and value:
+        if tokens(value):
+            return value
+        if len(value) > MAX_INPUTS:
+            raise _bad(f"`input` holds {len(value)} items; at most {MAX_INPUTS} go in "
+                       "one request", "input")
+        if all(isinstance(item, str) for item in value) or all(tokens(i) for i in value):
+            return value
+    raise _bad(
+        "`input` is required: a non-empty string, a list of strings, a list of token "
+        "ids or a list of such lists", "input",
+    )
+
+
+def _packed(vector: list[float]) -> str:
+    """float32, little-endian, base64: what OpenAI's own client asks for
+    unless told otherwise."""
+    return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode()
+
+
+@openai_router.post("/embeddings")
+@project_api
+async def embeddings(http_request: Request):
+    body = await _body(http_request)
+    name = body.get("model")
+    if not isinstance(name, str) or not name.strip():
+        raise _bad("`model` is required: a name from GET /v1/models", "model")
+    name = name.strip()
+    inputs = _inputs(body.get("input"))
+    user = body.get("user")
+    if user is not None and not isinstance(user, str):
+        raise _bad("`user` must be a string", "user")
+    encoding = body.get("encoding_format") or "float"
+    if encoding not in ("float", "base64"):
+        raise _bad("`encoding_format` must be `float` or `base64`", "encoding_format")
+    params = {
+        key: value for key, value in body.items()
+        if key not in ("model", "input", "user", "encoding_format", "fallback")
+        and value is not None
+    }
+    model_id, provider = await _pair_of(name)
+    result = await get_core().router.dispatch(RouterRequest(
+        task=Task.TEXT_TO_EMBEDDINGS,
+        external_user_id=(user or "").strip()[:200] or ANONYMOUS,
+        model_id=model_id,
+        provider_hint=provider,
+        text=inputs if isinstance(inputs, str) else None,
+        inputs=inputs if isinstance(inputs, list) else None,
+        params=params,
+        # Vectors of another length do not fit the caller's index.
+        required_params=("dimensions",) if "dimensions" in params else (),
+        fallback=parse_fallback(body.get("fallback")),
+        channel="api",
+        tool="v1/embeddings",
+        client_id=http_request.headers.get("x-router-client") or None,
+    ))
+    usage = result.response.usage
+    prompt = usage.prompt_tokens or 0
+    return JSONResponse(
+        {
+            "object": "list",
+            "data": [
+                {
+                    "object": "embedding",
+                    "index": index,
+                    "embedding": _packed(vector) if encoding == "base64" else vector,
+                }
+                for index, vector in enumerate(result.response.embeddings or [])
+            ],
+            "model": name,
+            "usage": {"prompt_tokens": prompt, "total_tokens": usage.total_tokens or prompt},
+            "x_router": _x_router(result),
+        },
+        headers=_headers(result.log_id),
+    )
+
+
 # --- the answer, as it is written -----------------------------------------------
 
 
@@ -557,6 +654,6 @@ async def not_served(rest: str) -> None:
     framework's own 404."""
     raise NotFound(
         f"/v1/{rest} is not served by this router; it answers "
-        "GET /v1/models and POST /v1/chat/completions",
+        "GET /v1/models, POST /v1/chat/completions and POST /v1/embeddings",
         hint={"kind": "not_served", "see": "/llms.txt"},
     )

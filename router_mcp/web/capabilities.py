@@ -225,6 +225,11 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
         "Передаётся движку как есть; пусто — модель по умолчанию у движка",
         default=None,
     ),
+    "dimensions": _param(
+        "dimensions", "integer", "Длина вектора",
+        "Сколько чисел в векторе. Пусто: как у модели. Укорачивать умеют не все модели",
+        min=1, max=8192, step=1, default=None,
+    ),
     # The decisions call (TypeSafe Jev through OpenRouter). `questions` is the
     # whole point of the task, so it is a parameter only in the sense that the
     # form has nowhere else to put a JSON object; `state` is optional and

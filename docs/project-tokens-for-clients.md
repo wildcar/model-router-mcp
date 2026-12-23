@@ -81,7 +81,14 @@ client.chat.completions.create(
   text, and a request with `tools` to it is refused with
   `unsupported_parameter` instead of being answered in prose. So is a history
   with pictures or tool turns sent to a model that reads plain text.
-- **Not served:** embeddings, images, audio, the Responses API. They answer
+- **Embeddings:** `POST /v1/embeddings` with `input` (a string, a list, token
+  ids), `dimensions`, `encoding_format`. `GET /v1/models` marks these models
+  with the task `text-to-embeddings`. Name the model always, and keep it:
+  vectors of two models cannot be compared, so the router never substitutes one
+  (`fallback` is refused), and a change of model means indexing again.
+  LangChain's `OpenAIEmbeddings` sends OpenAI's own token ids by default, which
+  mean nothing to another model: set `check_embedding_ctx_length=False`.
+- **Not served:** images, audio, the Responses API. They answer
   404; keep calling `/api/v1` or MCP for images and speech.
 - **`user`** is your end-user key, the same thing as `external_user_id`.
 - **Errors** arrive as OpenAI's clients expect them
