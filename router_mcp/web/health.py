@@ -94,7 +94,7 @@ async def probe_provider(core, provider_id: str, *, force: bool = False) -> Prob
         if catalog is None:
             result = ProbeResult(
                 provider_id, "no_probe",
-                "У поставщика нет каталога: живую проверку сделать нечем",
+                "Подключение не запрашивает список моделей: живую проверку сделать нечем",
                 latency, time.time(),
             )
         else:

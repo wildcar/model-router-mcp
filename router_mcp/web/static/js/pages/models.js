@@ -716,8 +716,8 @@ function renderOffer(answer) {
   offered.clear();
   if (!answer.has_catalog) {
     host.appendChild(el('p',
-      `У ${answer.provider_id} нет каталога: спросить список не у кого, `
-      + 'модели такого поставщика задаются вручную.',
+      `Подключение ${answer.provider_id} не умеет запрашивать список моделей, даже если `
+      + 'он есть у поставщика. Нужные модели добавьте вручную.',
       { className: 'hint warn' }));
     return;
   }
