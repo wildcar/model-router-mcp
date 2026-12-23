@@ -2,7 +2,7 @@
 
 **Status:** Accepted (owner, 2026-11-26). Waves A, B and C are implemented
 (2026-11-26 to 2026-11-28), and so are invitations (section 7a) and wave D
-(both 2026-12-02), and waves E and F (both 2026-12-23); G is not.
+(both 2026-12-02), and waves E, F and G (all 2026-12-23).
 **Date:** 2026-11-26
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/projects/` (records, tokens, requests, limits),
@@ -125,8 +125,10 @@ where a project's grant applies:
   the grant is the leak this ADR exists to prevent;
 - a pinned pair outside the list is `model_not_allowed`, with a hint naming the
   request tool;
-- `perimeter_only` removes every provider marked `external` before anything
-  else is considered, and a pinned external pair is `outside_perimeter`;
+- the project's `perimeter` removes every provider beyond it before anything
+  else is considered, and a pinned pair out there is `outside_perimeter`
+  (amended 2026-12-23, owner: three perimeters, `internal` < `national` <
+  `foreign`; the first version had the flag `perimeter_only`);
 - the month's spend is compared with `limit_rub` before the provider is
   called. One request can overshoot; that is stated, not hidden.
 
@@ -141,7 +143,7 @@ A generic OpenAI-compatible adapter (`/chat/completions`, `/models`,
 `service_providers` row whose `adapter = 'openai-compat'`. The row gains:
 
 ```
-perimeter        internal | external
+perimeter        internal | national | foreign   (until 2026-12-23: internal | external)
 currency         USD | RUB
 cost_factor      default multiplier on a provider-reported sum; a registry row
                  may carry its own (NULL = none known)
@@ -155,7 +157,7 @@ Rows are created in the console. The key is never stored in SQLite: the adapter
 reads `PROVIDER_<ID>_API_KEY` from the environment, and a server with no key
 has none. BotHub is one such row (its OpenAI gateway, `external`); each local
 server is another (`internal`). The existing adapters stay as they are and get
-`perimeter = external`, except `local`.
+`perimeter = foreign`, except `local` (`internal`) and `yandex` (`national`).
 
 A registry row gains `default_params`: a JSON object merged into the payload
 under whatever the caller sent, human-only like `input_map`. The first case is

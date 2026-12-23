@@ -364,7 +364,7 @@ class RequestService:
             (m.service_provider_id, m.model_id): m
             for m in await self._db.list_registry_models(active_only=True)
         }
-        outside = await self._db.get_external_provider_ids()
+        outside = await self._db.get_providers_beyond(project.perimeter)
 
         def shown(pair: tuple[str, str]) -> dict[str, Any]:
             model = rows.get(pair)
@@ -374,9 +374,9 @@ class RequestService:
                 "display_name": model.display_name if model else None,
                 "tasks": [t.value for t in model.tasks] if model else [],
                 "in_registry": model is not None,
-                # Granted, it would still be refused: the project may not
-                # leave the perimeter.
-                "fenced": project.perimeter_only and pair[0] in outside,
+                # Granted, it would still be refused: it is beyond the
+                # project's perimeter.
+                "fenced": pair[0] in outside,
             }
 
         return {
@@ -384,7 +384,7 @@ class RequestService:
             "project": {
                 "id": project.id, "name": project.name,
                 "contact_email": project.contact_email,
-                "perimeter_only": project.perimeter_only,
+                "perimeter": project.perimeter,
                 "problem": project.problem(),
             },
             "now": {

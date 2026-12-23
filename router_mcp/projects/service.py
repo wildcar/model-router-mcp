@@ -14,6 +14,7 @@ import secrets
 import time
 from typing import TYPE_CHECKING, Any
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL, PERIMETERS, clean_perimeter
 from router_mcp.domain.caller import CONSOLE_PROJECT_ID, Caller
 from router_mcp.domain.errors import (
     BadRequest,
@@ -142,7 +143,7 @@ class ProjectService:
             name=project.name,
             operator=False,
             all_models=project.all_models,
-            perimeter_only=project.perimeter_only,
+            perimeter=project.perimeter,
             limit_rub=project.limit_rub,
             app_url=project.app_url,
             app_name=project.app_name,
@@ -173,11 +174,9 @@ class ProjectService:
         is said in a word rather than listed.
         """
         project = await self.get(caller.project_id)
-        # A perimeter-only project is shown what it can reach. A granted pair
+        # A confined project is shown what it can reach. A granted pair
         # outside would only be an invitation to a refusal.
-        outside = (
-            await self._db.get_external_provider_ids() if project.perimeter_only else set()
-        )
+        outside = await self._db.get_providers_beyond(project.perimeter)
         return {
             "id": project.id,
             "name": project.name,
@@ -186,7 +185,8 @@ class ProjectService:
             "app_url": project.app_url,
             "app_name": project.app_name,
             "all_models": project.all_models,
-            "perimeter_only": project.perimeter_only,
+            "perimeter": project.perimeter,
+            "perimeter_only": project.perimeter == INTERNAL,
             # The month so far, in roubles, against the limit when there is
             # one: a client that reads this can slow down before a 402 does it
             # for it. `limit_rub` and `limit_left_rub` are null without a limit.
@@ -288,8 +288,17 @@ class ProjectService:
                 out[key] = value
             elif key == "name":
                 out[key] = str(value or "").strip()
+            elif key == "perimeter":
+                border = clean_perimeter(value)
+                if border is None:
+                    raise BadRequest(
+                        f"Периметр проекта: {', '.join(PERIMETERS)}, получено {value!r}"
+                    )
+                out[key] = border
             elif key == "perimeter_only":
-                out[key] = 1 if value else 0
+                # The older name, for whoever still sends it; `perimeter` wins.
+                if "perimeter" not in fields:
+                    out["perimeter"] = INTERNAL if value else FOREIGN
             elif key == "limit_rub":
                 out[key] = _limit(value)
             elif key == "alert_thresholds":

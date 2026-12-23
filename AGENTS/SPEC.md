@@ -107,6 +107,8 @@ on it; adapters never touch storage/mcp directly.
 55. ✅ Embeddings: the task `text-to-embeddings` on `openai-compat` connections and `POST /v1/embeddings` in OpenAI's shape, behind the same token, grant, limit, queue and journal. The model is always the one the caller named. See «Embeddings (55)». [ADR-0013]
 55. ✅ A project's contact may get a summary by mail, daily or weekly: requests, failures, tokens and roubles by model for the last finished period. Off unless the operator turns it on. See «Summary letters (55)».
 56. ✅ Pictures on `/v1`: `POST /v1/images/generations` and `POST /v1/images/edits` in OpenAI's shape, over the tasks `text-to-image` and `image-to-image` of any connection. See «Pictures on /v1 (56)». [ADR-0013]
+57. ✅ Three perimeters instead of two: `internal`, `national`, `foreign`; a project names
+   the widest one its data may reach. See «Providers as rows and the perimeter (44)».
 
 ## Tasks, media and billing groups (30)
 
@@ -608,7 +610,7 @@ The application:
 | `purpose` | string, 4000 | yes | person |
 | `tasks` | list of task names | unless `models` is filled | either |
 | `models` | `[{provider, model_id}]`, each from `offered_models` | no | either |
-| `perimeter_only` | boolean | yes; asked only when the installation has a provider marked `internal` | person |
+| `perimeter` | `internal` \| `national` \| `foreign` | yes; asked only when the installation has a provider nearer than `foreign`. The older boolean `perimeter_only` is accepted: true is `internal`, false `foreign` | person |
 | `volume` | string, 1000 | no | person |
 | `expires_at` | date | no | person |
 | `interface` | `mcp` \| `rest` | no | either |
@@ -617,7 +619,7 @@ The application:
 `source: person` is an instruction to an agent: the answer comes from the
 person it works for. A bad value answers 400 with `hint.field`.
 `offered_models` entries are `{provider, model_id, display_name, tasks,
-perimeter: inside | outside}`; a row retired since the invitation was written
+perimeter: internal | national | foreign}`; a row retired since the invitation was written
 is no longer listed.
 
 **The page** `/invite/{code}` renders the same state as forms, with no script:
@@ -714,8 +716,8 @@ are: described by the code and the settings, only switched on and off.
 | `id` | slug `[a-z][a-z0-9-]{1,39}`, unique among all providers; fixed once created (it is in the log and in the key's name) |
 | `display_name` | shown in the console |
 | `base_url` | `http(s)://…`, the root that has `/chat/completions` under it (usually ends in `/v1`) |
-| `perimeter` | `internal` (a server inside the network the installation's data must stay in) or `external` |
-| `catalog_scope` | `full` (the model list is mirrored into the registry) or `browse` (asked on demand, ADR-0008); defaults to `full` for `internal`, `browse` for `external` |
+| `perimeter` | `internal` (a server inside the network the installation's data must stay in), `national` (a hosted service in the same country) or `foreign` (a hosted service abroad). `external`, the name of `foreign` while there were two, is accepted and read as it |
+| `catalog_scope` | `full` (the model list is mirrored into the registry) or `browse` (asked on demand, ADR-0008); defaults to `full` for `internal`, `browse` for the other two |
 
 - **The key** is never stored and never sent to the console. The adapter reads
   `PROVIDER_<ID>_API_KEY` (`vllm-1` → `PROVIDER_VLLM_1_API_KEY`) from the
@@ -777,11 +779,14 @@ are: described by the code and the settings, only switched on and off.
   field is ignored on that path).
 
 **The perimeter.** Every provider row has a `perimeter`; of the built-in ones
-only `local` is `internal` (the CLI engines run here and send their prompt to
-their vendor, so they are `external`). A project with `perimeter_only`:
+`local` is `internal`, `yandex` is `national` and the rest are `foreign` (the
+CLI engines run here and send their prompt to their vendor). A project has a
+`perimeter` too, the widest one its data may reach; each contains the nearer
+ones, and `foreign`, the default, is no border. «Outside» below means beyond
+the project's perimeter. A project with a border:
 
 - is refused with `outside_perimeter` (403, not retriable, `hint.kind =
-  "outside_perimeter"`) when it pins a pair served from an external provider,
+  "outside_perimeter"`) when it pins a pair served from outside,
   whether or not the pair is in its grant, and before any fallback policy is
   looked at;
 - gets the inside row when one id is served from both sides;
@@ -789,13 +794,16 @@ their vendor, so they are `external`). A project with `perimeter_only`:
   ladder never steps outside; when every model it holds for the task (on the
   provider it named, if it named one) is outside, the answer is
   `outside_perimeter` rather than «no provider»;
-- does not see external rows in `list_models`, `/models`, `/registry/models`,
+- does not see outside rows in `list_models`, `/models`, `/registry/models`,
   `/registry/tree`, `/capabilities`, or in the `models` of `get_project`; the
   dry run lists inside rows only and names the reason.
 
-The built-in `console` project cannot be made `perimeter_only`. A value of
-`perimeter` other than `internal` counts as outside, so a broken row fails
-closed.
+The built-in `console` project cannot be given a border. A provider's value
+that cannot be read counts as `foreign`, so a broken row fails closed. The
+column `projects.perimeter_only` stays and is set for every border, so a build
+rolled back to two perimeters confines a `national` project to the network. In
+the API `perimeter_only` is the older name: true is `internal`, false is
+`foreign`, and `perimeter` wins when both are sent.
 
 | Endpoint (operator only) | Does |
 |---|---|
@@ -803,13 +811,13 @@ closed.
 | `POST /registry/providers` | create `{id, display_name, base_url, perimeter, catalog_scope?, pricing_url?}`; answers the card with `env_var`, `configured` and `sync`, the report of one catalog read |
 | `PATCH /registry/providers/{id}` | `enabled` for any provider; the row fields for an `openai-compat` one only (400 for a built-in); a field change rebuilds the adapter and reads the catalog again |
 | `DELETE /registry/providers/{id}` | an `openai-compat` row with its registry rows and grants; the log keeps its rows |
-| `POST /projects`, `PATCH /projects/{id}` | accept `perimeter_only` |
-| `GET /projects/{id}` | also `outside_providers`, so the card marks granted models the flag puts out of reach |
+| `POST /projects`, `PATCH /projects/{id}` | accept `perimeter` |
+| `GET /projects/{id}` | also `outside_providers`, the providers beyond the project's perimeter, so the card marks granted models it cannot reach |
 | `PATCH /registry/models/{provider}/{model}` | accepts `default_params` (`{}` clears) |
 
 Console: «Подключения» has the «Периметр» column and the «Новое подключение»
-form (it names the key's variable as the id is typed); «Проекты» has the «только
-внутри периметра» flag on the creation form and on the card; a model card of
+form (it names the key's variable as the id is typed); «Проекты» has the
+«Периметр» list on the creation form and on the card; a model card of
 such a connection has «Параметры по умолчанию».
 
 Not built in this wave: mapping a gateway's image-model schemas
@@ -1133,7 +1141,7 @@ Error codes, in the existing envelope.
 | `project_suspended` | 403 | the project is suspended, closed or past `expires_at` |
 | `operator_only` | 403 | a project token on an administrative endpoint |
 | `model_not_allowed` | 403 | the pair is not in the project's grant, or the grant has nothing for the task; `hint` is `{kind: "not_granted", project, see: "get_project", ask: "request_change"}` |
-| `outside_perimeter` | 403 | a `perimeter_only` project pinned a pair served from an external provider, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, see: "get_project", ask: "request_change"}` |
+| `outside_perimeter` | 403 | a project pinned a pair served from beyond its perimeter, or every model it holds for the task is outside; `hint` is `{kind: "outside_perimeter", project, perimeter, see: "get_project", ask: "request_change"}` |
 | `limit_exceeded` | 402 | the month's `limit_rub` is spent and the model asked for can cost money (or the project holds no free one for the task); not retriable; `hint` is `{kind: "limit_exceeded", project, limit_rub, spent_rub, period_end, resets_at, see: "get_project", ask: "request_change"}` |
 | `provider_busy` | 503 | no slot on a capped provider inside `queue_timeout_s`, or its owner's queue did not empty in that time; retriable, `retry_after_s` |
 

@@ -34,8 +34,12 @@
         <label>Почта для связи
           <input id="new-email" type="email" placeholder="owner@example.org" autocomplete="off">
         </label>
-        <label title="Запросы проекта не покидают вашу сеть: подключения «снаружи» ему недоступны, даже выданные">
-          <input id="new-perimeter" type="checkbox"> только внутри периметра
+        <label title="Как далеко могут уходить данные проекта. Подключения за этим периметром ему недоступны, даже выданные">Периметр
+          <select id="new-perimeter">
+            <option value="foreign">любой, в том числе зарубежный</option>
+            <option value="national">локальный и внешний национальный</option>
+            <option value="internal">только локальный</option>
+          </select>
         </label>
         <button id="create" type="button" class="primary">Создать</button>
       </div>

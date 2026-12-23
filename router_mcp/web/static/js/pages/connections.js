@@ -8,6 +8,7 @@
 
 import { api, ApiError } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
+import { PERIMETERS } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
 import { jsonView } from '../components/json-view.js';
 
@@ -18,8 +19,6 @@ let summary = null;
 // The connection being edited in the form below the table, or null while the
 // form adds a new one.
 let editing = null;
-
-const PERIMETER_WORDS = { internal: 'внутри', external: 'снаружи' };
 
 const PROBE_WORDS = {
   ok: ['проверен', 'ok'],
@@ -186,11 +185,9 @@ async function load() {
     const tr = row([
       { text: provider.id, className: 'mono', title: provider.display_name || '' },
       {
-        text: PERIMETER_WORDS[provider.perimeter] || provider.perimeter || '—',
+        text: PERIMETERS[provider.perimeter]?.label || provider.perimeter || '—',
         className: provider.perimeter === 'internal' ? 'ok' : 'muted',
-        title: provider.perimeter === 'internal'
-          ? 'Запросы к нему не покидают вашу сеть'
-          : 'Запросы уходят за пределы вашей сети',
+        title: PERIMETERS[provider.perimeter]?.help || '',
       },
       moneyCell(provider),
       loadCell(provider),
@@ -277,7 +274,7 @@ function startEdit(provider) {
   $('row-id').readOnly = true;   // it is in the log and in the variable's name
   $('row-name').value = provider.display_name || '';
   $('row-url').value = provider.base_url || '';
-  $('row-perimeter').value = provider.perimeter || 'external';
+  $('row-perimeter').value = provider.perimeter || 'foreign';
   $('row-scope').value = provider.catalog_scope || '';
   $('row-currency').value = provider.currency || 'USD';
   $('row-factor').value = provider.cost_factor ?? '';

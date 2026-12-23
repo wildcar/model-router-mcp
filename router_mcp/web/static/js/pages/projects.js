@@ -15,7 +15,7 @@
 
 import { api } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
-import { count as groupDigits, localTime, rub } from '../core/format.js';
+import { count as groupDigits, localTime, PERIMETERS, rub } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
 
 const $ = (id) => document.getElementById(id);
@@ -192,18 +192,19 @@ function recordBlock(project) {
 
   // Where the project's data may travel. Not for the built-in project: the
   // console is the operator.
-  const perimeter = el('input');
-  perimeter.type = 'checkbox';
-  perimeter.checked = Boolean(project.perimeter_only);
+  const perimeter = el('select', undefined, { id: 'edit-perimeter' });
+  for (const [value, words] of Object.entries(PERIMETERS)) {
+    const option = el('option', words.border);
+    option.value = value;
+    perimeter.appendChild(option);
+  }
+  perimeter.value = project.perimeter || 'foreign';
   if (!builtIn) {
-    const fence = el('label', undefined, { className: 'row' });
-    fence.appendChild(perimeter);
-    fence.appendChild(document.createTextNode(' только внутри периметра'));
+    const fence = el('div', undefined, { className: 'row' });
+    fence.appendChild(field('Периметр', perimeter,
+      'Как далеко могут уходить данные проекта. Подключение за этим периметром ему '
+      + 'недоступно, даже если модель выдана: роутер ответит outside_perimeter.'));
     block.appendChild(fence);
-    block.appendChild(el('div',
-      'Запросы проекта не покидают вашу сеть. Подключение с отметкой «снаружи» '
-      + 'ему недоступно, даже если модель выдана: роутер ответит outside_perimeter.',
-      { className: 'under' }));
   }
 
   // Money: how much the project may spend in a month and when to write to it.
@@ -265,7 +266,7 @@ function recordBlock(project) {
           app_url: appUrl.value || null,
           app_name: appName.value || null,
           expires_at: expires.value || null,
-          perimeter_only: perimeter.checked,
+          perimeter: perimeter.value,
           limit_rub: String(limit.value).trim() === '' ? null : Number(limit.value),
           report_every: summary.value || null,
           alert_thresholds: thresholds.value.split(/[\s,;]+/).filter(Boolean).map(Number),
@@ -542,10 +543,9 @@ function modelsBlock(project) {
     table.appendChild(el('thead', undefined, { children: [head] }));
     const body = el('tbody');
     for (const model of card.models) {
-      // Granted and out of reach: the flag wins, and the row has to say so
+      // Granted and out of reach: the perimeter wins, and the row has to say so
       // before a client learns it from a 403.
-      const fenced = project.perimeter_only
-        && (card.outside_providers || []).includes(model.service_provider_id);
+      const fenced = (card.outside_providers || []).includes(model.service_provider_id);
       const tr = row([
         { text: model.service_provider_id, className: 'mono' },
         { text: model.model_id, className: 'mono trunc', title: model.display_name || '' },
@@ -817,7 +817,7 @@ $('create').addEventListener('click', async () => {
     id: $('new-id').value.trim(),
     name: $('new-name').value.trim(),
     contact_email: $('new-email').value.trim() || null,
-    perimeter_only: $('new-perimeter').checked,
+    perimeter: $('new-perimeter').value,
   };
   if (!body.id || !body.name) {
     toast('Нужны идентификатор и название', true);
@@ -828,7 +828,7 @@ $('create').addEventListener('click', async () => {
     issued = null;
     search = '';
     for (const id of ['new-id', 'new-name', 'new-email']) $(id).value = '';
-    $('new-perimeter').checked = false;
+    $('new-perimeter').value = 'foreign';
     writeParams({ ...readParams(), project: card.project.id });
     await load();
     renderCard();

@@ -13,7 +13,7 @@
 
 import { api } from '../core/api.js';
 import { el, row, clear, toast } from '../core/dom.js';
-import { localTime } from '../core/format.js';
+import { localTime, PERIMETERS } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
 
 const $ = (id) => document.getElementById(id);
@@ -339,15 +339,15 @@ function applicationBlock(invite) {
     if (spec.name === 'models') continue;
     const value = draft[spec.name];
     let input;
-    if (spec.name === 'perimeter_only') {
+    if (spec.name === 'perimeter') {
       input = el('select');
-      for (const [val, words] of [['', 'не отвечено'], ['yes', 'только внутри периметра'],
-        ['no', 'можно наружу']]) {
+      for (const [val, words] of [['', 'не отвечено'],
+        ...Object.entries(PERIMETERS).map(([key, p]) => [key, p.border])]) {
         const option = el('option', words);
         option.value = val;
         input.appendChild(option);
       }
-      input.value = value === true ? 'yes' : value === false ? 'no' : '';
+      input.value = value || '';
     } else if (spec.name === 'tasks') {
       input = textInput((value || []).join(', '));
       input.placeholder = 'text-to-text, image-to-text';
@@ -460,7 +460,6 @@ function applicationBlock(invite) {
 }
 
 function readInput(name, input) {
-  if (name === 'perimeter_only') return input.value === 'yes' ? true : input.value === 'no' ? false : null;
   if (name === 'tasks') {
     const tasks = input.value.split(',').map((t) => t.trim()).filter(Boolean);
     return tasks.length ? tasks : null;

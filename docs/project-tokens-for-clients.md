@@ -137,7 +137,7 @@ in the message text, as `[code=… log_id=…]`).
 | `project_suspended` | 403 | project suspended, closed or expired | same |
 | `operator_only` | 403 | the endpoint is not for projects | a bug in the client: it calls an administrative endpoint |
 | `model_not_allowed` | 403 | the pinned model is not granted, or the grant has no model for the task | do not retry; ask the operator or pin a granted one. A `fallback` policy does not get around it |
-| `outside_perimeter` | 403 | the project is inside-only and pinned an external provider | do not retry |
+| `outside_perimeter` | 403 | the provider is beyond the project's perimeter (`hint.perimeter`) | do not retry |
 | `limit_exceeded` | 402 | the month's limit is spent and the model can cost money; `hint` has `limit_rub`, `spent_rub`, `period_end`, `resets_at` | do not retry until `resets_at` or until the operator raises the limit; a free model served inside the installation still answers |
 | `provider_busy` | 503 | a shared server had no free slot in time; nothing was sent or charged | retry after `retry_after_s` (also the `Retry-After` header), or set a `fallback` on another provider |
 | `unsupported_parameter` | 400 | `tools` or a JSON `response_format` sent to a model whose adapter cannot pass it on | pick a model on an OpenAI-compatible connection, or drop the parameter |

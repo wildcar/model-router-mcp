@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
 from router_mcp.domain.errors import BadRequest, Conflict, InviteExpired, NotFound
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL, PERIMETERS
 from router_mcp.domain.task import Task
 from router_mcp.projects.service import PROJECT_ID_RE, ProjectService, hash_token
 from router_mcp.storage.database import Database
@@ -130,10 +131,12 @@ FIELDS: tuple[FieldSpec, ...] = (
               "unsure: the administrator then picks by `tasks` and `purpose`.",
     ),
     FieldSpec(
-        "perimeter_only", "boolean", "Данные не выходят за периметр", required=True,
-        about="true: the project's data must stay inside the administrator's network, "
-              "and a model served from outside it is refused even if granted. false: "
-              "models outside are acceptable. Never guess this one.",
+        "perimeter", "string", "Куда могут уходить данные", required=True,
+        choices=PERIMETERS,
+        about="internal: the project's data must stay inside the administrator's "
+              "network. national: hosted services in the same country are acceptable "
+              "too. foreign: any service, abroad included. A model beyond the answer "
+              "is refused even if granted. Never guess this one.",
     ),
     FieldSpec(
         "volume", "string", "Ожидаемый объём", max_chars=1000,
@@ -236,6 +239,16 @@ def clean_application(
     if not isinstance(fields, dict):
         raise BadRequest("The application is a JSON object of fields")
     out: dict[str, Any] = {}
+    if "perimeter_only" in fields:
+        # The yes-or-no this question was while there were two perimeters.
+        fields = dict(fields)
+        flag = fields.pop("perimeter_only")
+        if flag is not None and not isinstance(flag, bool):
+            raise BadRequest(
+                "`perimeter_only` must be true or false; the field is now `perimeter`",
+                hint={"field": "perimeter_only"},
+            )
+        fields.setdefault("perimeter", None if flag is None else INTERNAL if flag else FOREIGN)
     for name, value in fields.items():
         spec = _FIELD.get(name)
         if spec is None:
@@ -264,10 +277,6 @@ def clean_application(
                         + ", ".join(f"{p}/{m}" for p, m in outside[:5]),
                     )
             out[name] = [{"provider": p, "model_id": m} for p, m in pairs] or None
-        elif name == "perimeter_only":
-            if value is not None and not isinstance(value, bool):
-                raise _bad(spec, "must be true or false")
-            out[name] = value
         elif name == "project_id":
             text = _text(value, spec)
             if text is not None:
@@ -289,7 +298,7 @@ def clean_application(
             if text is not None and not _DATE_RE.fullmatch(text):
                 raise _bad(spec, "must be a date, YYYY-MM-DD")
             out[name] = text
-        elif name == "interface":
+        elif name in ("interface", "perimeter"):
             text = _text(value, spec)
             if text is not None and text not in spec.choices:
                 raise _bad(spec, f"must be one of: {', '.join(spec.choices)}")
@@ -316,15 +325,14 @@ class InviteService:
 
     # --- what the installation asks ----------------------------------------
     async def _asks_perimeter(self) -> bool:
-        """Is there an inside to stay in? Without a provider marked `internal`
-        the question has one honest answer, and asking it only invites a
-        project that can call nothing."""
-        outside = await self._db.get_external_provider_ids()
-        return any(p.id not in outside for p in await self._db.get_service_providers())
+        """Is there anything nearer than abroad? Without it the question has
+        one honest answer, and asking it only invites a project that can call
+        nothing."""
+        return any(p.perimeter != FOREIGN for p in await self._db.get_service_providers())
 
     async def fields(self) -> list[FieldSpec]:
         asks = await self._asks_perimeter()
-        return [spec for spec in FIELDS if asks or spec.name != "perimeter_only"]
+        return [spec for spec in FIELDS if asks or spec.name != "perimeter"]
 
     async def missing(self, application: dict[str, Any]) -> list[str]:
         names = [
@@ -344,7 +352,7 @@ class InviteService:
             (m.service_provider_id, m.model_id): m
             for m in await self._db.list_registry_models(active_only=True)
         }
-        outside = await self._db.get_external_provider_ids()
+        perimeters = {p.id: p.perimeter for p in await self._db.get_service_providers()}
         out: list[dict[str, Any]] = []
         for provider, model_id in invite.offered:
             row = rows.get((provider, model_id))
@@ -356,7 +364,7 @@ class InviteService:
                 "model_id": model_id,
                 "display_name": row.display_name if row else None,
                 "tasks": [task.value for task in row.tasks] if row else [],
-                "perimeter": "outside" if provider in outside else "inside",
+                "perimeter": perimeters.get(provider, FOREIGN),
             }
             if with_gone:
                 entry["is_active"] = row is not None
@@ -494,7 +502,7 @@ class InviteService:
             expires_at=final.get("expires_at"),
             app_url=final.get("app_url"),
             app_name=final.get("app_name"),
-            perimeter_only=bool(final.get("perimeter_only")),
+            perimeter=final.get("perimeter") or FOREIGN,
             **({"limit_rub": limit_rub} if limit_rub is not None else {}),
         )
         await self._projects.set_models(project.id, pairs, granted_by=by)
@@ -507,7 +515,7 @@ class InviteService:
                 "resolution": {
                     "project_id": project.id,
                     "name": project.name,
-                    "perimeter_only": project.perimeter_only,
+                    "perimeter": project.perimeter,
                     "expires_at": project.expires_at,
                     "limit_rub": project.limit_rub,
                     "models": [{"provider": p, "model_id": m} for p, m in pairs],
@@ -582,7 +590,7 @@ class InviteService:
             )
         cleaned = clean_application(fields, offered=set(invite.offered))
         if not await self._asks_perimeter():
-            cleaned.pop("perimeter_only", None)
+            cleaned.pop("perimeter", None)
         await self._db.update_invite(
             invite.id, {"application": _merged(invite.application, cleaned)},
             only_if_status=("open",),

@@ -144,7 +144,7 @@ function chips(id, models, locked, onRemove) {
       + (model.fenced ? ', за периметром' : ''), {
       className: missing || model.fenced ? 'chip mono warn' : 'chip mono',
       title: model.fenced
-        ? 'Проект работает только внутри периметра: роутер откажет ему в этой модели' : '',
+        ? 'Модель дальше периметра проекта: роутер откажет ему в ней' : '',
     });
     if (!locked) {
       chip.appendChild(el('button', '×', {

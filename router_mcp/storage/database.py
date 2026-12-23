@@ -24,6 +24,7 @@ from typing import Any
 
 import aiosqlite
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL, beyond, provider_perimeter
 from router_mcp.domain.caller import CONSOLE_PROJECT_ID
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
@@ -47,10 +48,9 @@ class ServiceProviderRecord:
     base_url: str | None
     created_at: str
     pricing_url: str | None = None
-    # Where the provider lives (ADR-0011): `internal` is a server inside the
-    # network the installation's data must stay in, `external` is everything
-    # else. A perimeter-only project never reaches an external one.
-    perimeter: str = "external"
+    # Where the provider lives (ADR-0011): `internal`, `national` or `foreign`,
+    # see `domain/perimeter.py`. A project reaches none beyond its own border.
+    perimeter: str = FOREIGN
     # `full` or `browse` (ADR-0008), for a provider that is a row: the adapter
     # class cannot say it, one class serves a market and a single local server.
     catalog_scope: str = "full"
@@ -98,7 +98,6 @@ class ServiceProviderRecord:
 # The adapter key of a provider that exists as a row and nothing else: created
 # in the console, served by one `OpenAICompatAdapter` instance per row.
 ROW_ADAPTER = "openai-compat"
-PERIMETERS = ("internal", "external")
 CURRENCIES = ("USD", "RUB")
 LOAD_PROBES = ("none", "vllm")
 
@@ -112,7 +111,7 @@ def _provider(r: aiosqlite.Row) -> ServiceProviderRecord:
         base_url=r["base_url"],
         created_at=r["created_at"],
         pricing_url=r["pricing_url"],
-        perimeter=_col(r, "perimeter") or "external",
+        perimeter=provider_perimeter(_col(r, "perimeter")),
         catalog_scope=_col(r, "catalog_scope") or "full",
         # Anything that is not a known currency reads as dollars: the rates of
         # every row written before the column existed are dollar rates.
@@ -700,9 +699,9 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
     _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "service_providers": {
             "pricing_url": "TEXT",
-            # Wave B of ADR-0011. Every row that existed is a hosted service,
-            # so `external` is the true default; bootstrap marks `local` as
-            # `internal` on the same start.
+            # Wave B of ADR-0011. Every row that existed is a hosted service;
+            # bootstrap marks `local` as `internal` on the same start.
+            # `external` is what `foreign` was called then, and is read as it.
             "perimeter": "TEXT NOT NULL DEFAULT 'external'",
             "catalog_scope": "TEXT NOT NULL DEFAULT 'full'",
             # Wave D. Every rate typed or synced so far is a dollar rate.
@@ -721,6 +720,9 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
             # Off on every existing project: none of them was restricted before
             # the flag existed, and turning it on is an operator's decision.
             "perimeter_only": "BOOLEAN NOT NULL DEFAULT 0",
+            # `national` lets a confined project past the network. Null on
+            # every existing project: the flag alone says what it said.
+            "perimeter": "TEXT",
             # Wave D. No limit on any existing project: setting one is the
             # operator's decision too.
             "limit_rub": "REAL",
@@ -944,7 +946,7 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
         base_url: str | None = None,
         enabled: bool = True,
         pricing_url: str | None = None,
-        perimeter: str = "external",
+        perimeter: str = FOREIGN,
     ) -> None:
         """Seed a provider this build ships. Everything but `enabled` is a fact
         of the code, the perimeter included, so a restart rewrites it."""
@@ -1072,12 +1074,13 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
         return removed
 
     async def get_external_provider_ids(self) -> set[str]:
-        """Providers a perimeter-only project must not reach. Anything not
-        marked `internal` counts, so a row with a broken value fails closed."""
-        rows = await self._fetchall(
-            "SELECT id FROM service_providers WHERE perimeter IS NOT 'internal'"
-        )
-        return {r["id"] for r in rows}
+        """Providers that are not servers of ours."""
+        return await self.get_providers_beyond(INTERNAL)
+
+    async def get_providers_beyond(self, perimeter: str) -> set[str]:
+        """Providers a project confined to `perimeter` must not reach."""
+        rows = await self._fetchall("SELECT id, perimeter FROM service_providers")
+        return {r["id"] for r in rows if beyond(r["perimeter"], perimeter)}
 
     async def set_provider_enabled(self, provider_id: str, enabled: bool) -> None:
         conn = await self._get_conn()
@@ -1415,7 +1418,7 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
         """Every provider's row for one native id, live ones first.
 
         One id can be served from two places — the same open model on a server
-        of ours and on a gateway — and a perimeter-only project must get the
+        of ours and on a gateway — and a confined project must get the
         inside one rather than a refusal for the outside one (ADR-0011).
         """
         rows = await self._fetchall(

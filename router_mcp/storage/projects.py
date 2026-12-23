@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL, project_perimeter
 from router_mcp.storage.requests import insert_history, pairs_json
 
 PROJECT_STATUSES = ("active", "suspended", "closed")
@@ -31,9 +32,11 @@ CREATE TABLE IF NOT EXISTS projects (
     status TEXT NOT NULL DEFAULT 'active',
     -- The grant is the whole registry. The console project only.
     all_models BOOLEAN NOT NULL DEFAULT 0,
-    -- The project's requests never leave the perimeter: a provider marked
-    -- `external` is refused with `outside_perimeter`, granted or not.
+    -- The project is confined: a provider beyond its perimeter is refused with
+    -- `outside_perimeter`, granted or not. `perimeter` is `national` when it
+    -- may leave the network but not the country (`domain/perimeter.py`).
     perimeter_only BOOLEAN NOT NULL DEFAULT 0,
+    perimeter TEXT,
     -- Roubles the project may spend in a calendar month (UTC); NULL = no limit.
     limit_rub REAL,
     -- Per cent of the limit at which a letter goes out, comma-joined.
@@ -129,7 +132,7 @@ class ProjectRecord:
     created_at: str
     contact_email: str | None = None
     all_models: bool = False
-    perimeter_only: bool = False
+    perimeter: str = FOREIGN
     expires_at: str | None = None
     app_url: str | None = None
     app_name: str | None = None
@@ -157,7 +160,9 @@ class ProjectRecord:
             "status": self.status,
             "contact_email": self.contact_email,
             "all_models": self.all_models,
-            "perimeter_only": self.perimeter_only,
+            "perimeter": self.perimeter,
+            # The name it had while there were two perimeters.
+            "perimeter_only": self.perimeter == INTERNAL,
             "limit_rub": self.limit_rub,
             "alert_thresholds": parse_thresholds(self.alert_thresholds),
             "report_every": self.report_every,
@@ -179,7 +184,7 @@ def _project(row) -> ProjectRecord:
         created_at=row["created_at"],
         contact_email=row["contact_email"],
         all_models=bool(row["all_models"]),
-        perimeter_only=bool(row["perimeter_only"]),
+        perimeter=project_perimeter(row["perimeter_only"], row["perimeter"]),
         expires_at=row["expires_at"],
         app_url=row["app_url"],
         app_name=row["app_name"],
@@ -198,7 +203,7 @@ _TOKEN_COLUMNS = "id, project_id, prefix, label, created_at, last_used_at, revok
 _PATCHABLE_PROJECT_COLUMNS = frozenset(
     {
         "name", "contact_email", "status", "expires_at", "app_url", "app_name",
-        "perimeter_only", "limit_rub", "alert_thresholds", "report_every",
+        "perimeter", "limit_rub", "alert_thresholds", "report_every",
     }
 )
 
@@ -229,7 +234,7 @@ class ProjectTables:
         expires_at: str | None = None,
         app_url: str | None = None,
         app_name: str | None = None,
-        perimeter_only: bool = False,
+        perimeter: str = FOREIGN,
         limit_rub: float | None = None,
         alert_thresholds: str = DEFAULT_ALERT_THRESHOLDS,
         report_every: str = "",
@@ -239,12 +244,12 @@ class ProjectTables:
         async with self._write_lock:
             cur = await conn.execute(
                 "INSERT OR IGNORE INTO projects "
-                "(id, name, contact_email, status, all_models, perimeter_only, "
+                "(id, name, contact_email, status, all_models, perimeter_only, perimeter, "
                 " expires_at, app_url, app_name, limit_rub, alert_thresholds, "
                 " report_every, created_at) "
-                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    project_id, name, contact_email, 1 if perimeter_only else 0,
+                    project_id, name, contact_email, int(perimeter != FOREIGN), perimeter,
                     expires_at, app_url, app_name, limit_rub, alert_thresholds,
                     report_every, _now(),
                 ),
@@ -287,6 +292,8 @@ class ProjectTables:
         unknown = set(fields) - _PATCHABLE_PROJECT_COLUMNS
         if unknown:
             raise ValueError(f"Not patchable: {sorted(unknown)}")
+        if "perimeter" in fields:
+            fields = fields | {"perimeter_only": int(fields["perimeter"] != FOREIGN)}
         if fields:
             assignments = ", ".join(f"{name} = ?" for name in fields)
             conn = await self._get_conn()

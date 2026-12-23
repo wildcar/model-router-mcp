@@ -378,10 +378,11 @@ async def _router(tmp_path, models: list[RegistryModel]):
     return db, router, adapters
 
 
-async def _project(db: Database, project_id: str, pairs, perimeter_only: bool = True) -> Caller:
-    await db.create_project(project_id, project_id, perimeter_only=perimeter_only)
+async def _project(db: Database, project_id: str, pairs, confined: bool | str = True) -> Caller:
+    border = confined if isinstance(confined, str) else "internal" if confined else "foreign"
+    await db.create_project(project_id, project_id, perimeter=border)
     await db.set_project_models(project_id, pairs)
-    return Caller(project_id=project_id, name=project_id, perimeter_only=perimeter_only)
+    return Caller(project_id=project_id, name=project_id, perimeter=border)
 
 
 @contextlib.contextmanager
@@ -512,6 +513,7 @@ async def test_a_deployed_database_grows_the_columns_with_safe_defaults(tmp_path
     raw.execute("ALTER TABLE service_providers DROP COLUMN perimeter")
     raw.execute("ALTER TABLE service_providers DROP COLUMN catalog_scope")
     raw.execute("ALTER TABLE projects DROP COLUMN perimeter_only")
+    raw.execute("ALTER TABLE projects DROP COLUMN perimeter")
     raw.execute("ALTER TABLE registry_models DROP COLUMN default_params")
     raw.commit()
     raw.close()
@@ -519,8 +521,8 @@ async def test_a_deployed_database_grows_the_columns_with_safe_defaults(tmp_path
     db = Database(path)
     await db.init()
     provider = await db.get_service_provider("openrouter")
-    assert provider.perimeter == "external" and provider.catalog_scope == "full"
-    assert (await db.get_project("old")).perimeter_only is False
+    assert provider.perimeter == "foreign" and provider.catalog_scope == "full"
+    assert (await db.get_project("old")).perimeter == "foreign"
     assert await db.get_external_provider_ids() == {"openrouter"}
     await db.close()
 
@@ -728,7 +730,8 @@ def test_a_row_is_edited_in_place_and_a_built_in_is_not(client, rows):
     assert client.delete("/api/v1/registry/providers/openrouter").status_code == 400
     listed = {p["id"]: p for p in client.get("/api/v1/registry/providers").json()["items"]}
     assert listed["local"]["perimeter"] == "internal" and listed["local"]["editable"] is False
-    assert listed["openrouter"]["perimeter"] == "external"
+    assert listed["openrouter"]["perimeter"] == "foreign"
+    assert listed["yandex"]["perimeter"] == "national"
 
 
 def test_deleting_a_row_takes_its_models_and_grants_with_it(client, rows):

@@ -36,16 +36,16 @@ const inviteCard = {
     { name: 'purpose', label: 'Назначение', type: 'string', required: true, source: 'person', about: '', max_chars: 4000 },
     { name: 'tasks', label: 'Задачи', type: 'list of strings', required: false, source: 'either', about: '', max_chars: 200 },
     { name: 'models', label: 'Модели', type: 'list', required: false, source: 'either', about: '', max_chars: 200 },
-    { name: 'perimeter_only', label: 'Данные не выходят за периметр', type: 'boolean', required: true, source: 'person', about: '', max_chars: 200 },
+    { name: 'perimeter', label: 'Куда могут уходить данные', type: 'string', required: true, source: 'person', about: '', max_chars: 200 },
   ],
   application: { name: 'Сводки продаж', project_id: 'sales-digest',
     contact_email: 'ivanov@example.org', purpose: 'Короткие сводки по письмам клиентов',
-    tasks: ['text-to-text'], perimeter_only: true,
+    tasks: ['text-to-text'], perimeter: 'national',
     models: [{ provider: 'deepseek', model_id: 'deepseek-chat' }] },
   missing: [],
   offered: [
     { provider: 'deepseek', model_id: 'deepseek-chat', display_name: 'DeepSeek Chat',
-      tasks: ['text-to-text'], perimeter: 'outside', is_active: true },
+      tasks: ['text-to-text'], perimeter: 'foreign', is_active: true },
   ],
   resolution: null,
   messages: [
@@ -63,7 +63,7 @@ const requestCard = {
     granted: null, created_at: '2026-12-23T10:00:00+00:00', resolved_at: null, resolved_by: null,
     messages: 1, last_author: 'project', last_message_at: '2026-12-23T10:00:00+00:00' },
   project: { id: 'posinus', name: 'Posinus', contact_email: 'owner@example.org',
-    perimeter_only: false, problem: null },
+    perimeter: 'foreign', problem: null },
   now: { models: [{ provider: 'openrouter', model_id: 'old/one' }], limit_rub: 5000 },
   models_add: [
     { provider: 'deepseek', model_id: 'deepseek-chat', display_name: 'DeepSeek Chat',
@@ -815,7 +815,7 @@ await runPage('invites', 'invites', async (doc, calls, settleNow) => {
   const approve = calls.find((c) => c.method === 'POST' && c.url.endsWith('/invites/7/approve'));
   const sent = approve ? JSON.parse(approve.body).application : {};
   check('приглашения: одобрение несёт заявку целиком, с моделями парами',
-    sent.project_id === 'sales-digest' && sent.perimeter_only === true
+    sent.project_id === 'sales-digest' && sent.perimeter === 'national'
     && (sent.models || []).some((m) => m.provider === 'deepseek' && m.model_id === 'deepseek-chat'),
     JSON.stringify(sent));
   check('приглашения: токена на экране администратора нет',

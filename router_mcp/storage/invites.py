@@ -7,6 +7,7 @@ Rows in, rows out: what an invitation may do in which state is in
 
 from __future__ import annotations
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -92,6 +93,16 @@ class InviteRecord:
         return self.expires_at < (now or _now())
 
 
+def _application(stored: dict[str, Any]) -> dict[str, Any]:
+    """An application written while there were two perimeters answers a yes or
+    a no; it is read as the perimeter that answer meant."""
+    if "perimeter_only" not in stored:
+        return stored
+    out = {k: v for k, v in stored.items() if k != "perimeter_only"}
+    out.setdefault("perimeter", INTERNAL if stored["perimeter_only"] else FOREIGN)
+    return out
+
+
 def _invite(row) -> InviteRecord:
     resolution = _loads(row["resolution_json"], {})
     return InviteRecord(
@@ -106,7 +117,7 @@ def _invite(row) -> InviteRecord:
             for pair in _loads(row["offered_json"], [])
             if isinstance(pair, (list, tuple)) and len(pair) == 2
         ],
-        application=_loads(row["application_json"], {}),
+        application=_application(_loads(row["application_json"], {})),
         resolution=resolution or None,
         project_id=row["project_id"],
         created_by=row["created_by"],

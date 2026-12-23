@@ -137,7 +137,7 @@
               <td>{{ m.display_name or m.model_id }}<br><span class="mono muted">{{ m.model_id }}</span></td>
               <td class="mono">{{ m.provider }}</td>
               <td class="mono">{{ m.tasks | join(', ') }}</td>
-              <td>{{ 'внутри периметра' if m.perimeter == 'inside' else 'снаружи' }}</td>
+              <td>{{ {'internal': 'в сети организации', 'national': 'внешний сервис в стране'}.get(m.perimeter, 'внешний сервис за рубежом') }}</td>
             </tr>
           {% endfor %}
           </tbody></table>
@@ -146,15 +146,18 @@
         </div>
         {% endif %}
 
-        {% if 'perimeter_only' in fields %}
+        {% if 'perimeter' in fields %}
         <div class="invite-group">
-          <span class="invite-legend">Можно ли данным проекта выходить за периметр</span>
-          <label class="check"><input type="radio" name="perimeter_only" value="yes"
-            {{ 'checked' if application.perimeter_only is sameas true }}>
-            Нет, данные остаются внутри сети. Модели снаружи будут недоступны.</label>
-          <label class="check"><input type="radio" name="perimeter_only" value="no"
-            {{ 'checked' if application.perimeter_only is sameas false }}>
-            Да, можно обращаться к моделям снаружи.</label>
+          <span class="invite-legend">Куда могут уходить данные проекта</span>
+          <label class="check"><input type="radio" name="perimeter" value="internal"
+            {{ 'checked' if application.perimeter == 'internal' }}>
+            Никуда: данные остаются внутри сети. Внешние модели будут недоступны.</label>
+          <label class="check"><input type="radio" name="perimeter" value="national"
+            {{ 'checked' if application.perimeter == 'national' }}>
+            Во внешние сервисы внутри страны. Зарубежные модели будут недоступны.</label>
+          <label class="check"><input type="radio" name="perimeter" value="foreign"
+            {{ 'checked' if application.perimeter == 'foreign' }}>
+            В любые сервисы, в том числе зарубежные.</label>
         </div>
         {% endif %}
 

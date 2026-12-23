@@ -34,7 +34,7 @@ COMPLETE = {
     "contact_email": "ivanov@example.org",
     "purpose": "Короткие сводки по письмам клиентов",
     "tasks": ["text-to-text"],
-    "perimeter_only": False,
+    "perimeter": "foreign",
 }
 
 
@@ -128,7 +128,7 @@ def test_the_link_shows_nothing_of_the_installation_but_the_offer(client):
     _, code = _issue(client, offered=offered[:1])
     view = client.get(_api(code)).json()
     assert [m["model_id"] for m in view["offered_models"]] == [offered[0]["model_id"]]
-    assert view["offered_models"][0]["perimeter"] in ("inside", "outside")
+    assert view["offered_models"][0]["perimeter"] in ("internal", "national", "foreign")
     text = str(view)
     # The second registry row was not offered and must not be visible.
     assert offered[1]["model_id"] not in text
@@ -165,6 +165,7 @@ def test_a_draft_is_saved_in_parts(client):
         ({"expires_at": "next week"}, "expires_at"),
         ({"interface": "smoke-signals"}, "interface"),
         ({"perimeter_only": "yes"}, "perimeter_only"),
+        ({"perimeter": "moon"}, "perimeter"),
         ({"name": "x" * 201}, "name"),
         ({"is_admin": True}, "is_admin"),
     ],
@@ -333,13 +334,13 @@ def test_the_administrator_has_the_last_word_on_every_field(client):
         f"/api/v1/invites/{invite_id}/approve",
         json={"application": {
             "project_id": slug, "name": "Имя от администратора",
-            "perimeter_only": True, "models": [grant],
+            "perimeter": "national", "models": [grant],
         }},
     )
     assert r.status_code == 200, r.text
     project = client.get(f"/api/v1/projects/{slug}").json()
     assert project["project"]["name"] == "Имя от администратора"
-    assert project["project"]["perimeter_only"] is True
+    assert project["project"]["perimeter"] == "national"
     assert [m["model_id"] for m in project["models"]] == [grant["model_id"]]
     # The applicant sees what was granted, which is not what was asked.
     assert client.get(_api(code)).json()["project"]["models"] == [grant]
@@ -483,14 +484,14 @@ def test_the_form_saves_sends_and_keeps_what_was_typed_on_a_refusal(client):
 
     form = {
         "name": "Сводки", "contact_email": "ivanov@example.org", "purpose": "Письма",
-        "tasks": ["text-to-text", "image-to-text"], "perimeter_only": "yes", "do": "submit",
+        "tasks": ["text-to-text", "image-to-text"], "perimeter": "national", "do": "submit",
     }
     r = client.post(f"/invite/{code}", data=form, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == f"/invite/{code}"
     card = client.get(f"/api/v1/invites/{invite_id}").json()
     assert card["invite"]["status"] == "submitted"
     assert card["application"]["tasks"] == ["text-to-text", "image-to-text"]
-    assert card["application"]["perimeter_only"] is True
+    assert card["application"]["perimeter"] == "national"
     assert "disabled" in client.get(f"/invite/{code}").text
 
 

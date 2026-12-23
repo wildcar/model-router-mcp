@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 import httpx
 
+from router_mcp.domain.perimeter import INTERNAL, PERIMETERS, clean_perimeter
 from router_mcp.adapters.base import ProviderAdapter
 from router_mcp.adapters.openai_compat import OpenAICompatAdapter
 from router_mcp.config import Settings
@@ -27,7 +28,6 @@ from router_mcp.routing.queue import MAX_CONCURRENCY, MAX_TIMEOUT_S, ProviderQue
 from router_mcp.storage.database import (
     CURRENCIES,
     LOAD_PROBES,
-    PERIMETERS,
     ROW_ADAPTER,
     Database,
     ServiceProviderRecord,
@@ -186,7 +186,7 @@ class ProviderRows:
                 # A market is asked, a server of ours is mirrored: the sensible
                 # default follows the perimeter, and the form may override it.
                 "catalog_scope": catalog_scope
-                or ("full" if perimeter == "internal" else "browse"),
+                or ("full" if perimeter == INTERNAL else "browse"),
                 "pricing_url": pricing_url,
                 "currency": currency or "USD",
                 "cost_factor": cost_factor,
@@ -255,11 +255,12 @@ class ProviderRows:
                     )
                 out[key] = text.rstrip("/")
             elif key == "perimeter":
-                if text not in PERIMETERS:
+                border = clean_perimeter(text)
+                if border is None:
                     raise BadRequest(
-                        f"Периметр: {' или '.join(PERIMETERS)}, получено {text!r}"
+                        f"Периметр: {', '.join(PERIMETERS)}, получено {text!r}"
                     )
-                out[key] = text
+                out[key] = border
             elif key == "catalog_scope":
                 if text not in CATALOG_SCOPES:
                     raise BadRequest(

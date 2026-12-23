@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 import httpx
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL, provider_perimeter
 from router_mcp.adapters.base import (
     ProviderAdapter,
     RetryClientMixin,
@@ -210,7 +211,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         *,
         display_name: str | None = None,
         api_key: str | None = None,
-        perimeter: str = "external",
+        perimeter: str = FOREIGN,
         catalog_scope: str = "full",
         timeout_seconds: float = 60.0,
         retries: int = 2,
@@ -229,7 +230,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         self.name = provider_id
         self.display_name = display_name or provider_id
         self.env_var = provider_key_env(provider_id)
-        self.perimeter = perimeter if perimeter == "internal" else "external"
+        self.perimeter = provider_perimeter(perimeter)
         self.catalog_scope = "browse" if catalog_scope == "browse" else "full"
         self.base_url = (base_url or "").strip().rstrip("/")
         self._api_key = api_key
@@ -248,13 +249,13 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             headers=headers,
             # A host may carry proxy variables for other software; a request to
             # a server inside the perimeter must never be handed to a proxy.
-            trust_env=self.perimeter != "internal",
+            trust_env=self.perimeter != INTERNAL,
             transport=transport,
         )
 
     @property
     def internal(self) -> bool:
-        return self.perimeter == "internal"
+        return self.perimeter == INTERNAL
 
     def is_configured(self) -> bool:
         """An address, and a key unless the server is ours.

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from router_mcp.domain.perimeter import FOREIGN
 from router_mcp.accounting.cost import (
     PER_UNIT_GROUPS,
     CostResult,
@@ -260,8 +261,8 @@ def _granted(model: RegistryModel, grant: Grant) -> bool:
     return grant is None or (model.service_provider_id, model.model_id) in grant
 
 
-# The providers a caller must not reach: every `external` one, for a project
-# marked perimeter-only; empty for everybody else. Kept apart from the grant
+# The providers a caller must not reach: every one beyond the perimeter of its
+# project; empty for a project that has no border. Kept apart from the grant
 # because it is a different promise — the grant says which models a project
 # was given, the fence says where its data may travel — and a granted pair on
 # the wrong side of it is refused under its own name (ADR-0011).
@@ -675,9 +676,9 @@ class ModelRouter:
         narrowed by the same set that bounds its requests.
         """
         caller = caller or current_caller()
-        if caller is None or not caller.perimeter_only:
+        if caller is None or caller.perimeter == FOREIGN:
             return NO_FENCE
-        return frozenset(await self._db.get_external_provider_ids())
+        return frozenset(await self._db.get_providers_beyond(caller.perimeter))
 
     async def budget(self, caller: Caller | None = None) -> Budget | None:
         """Where the current caller stands against its monthly limit; None for
@@ -774,7 +775,7 @@ class ModelRouter:
         the first; a project holding the other pair must get the one it was
         granted, not a refusal for the one it was not. The same goes for the
         perimeter: with the id on a server of ours and on a gateway, a
-        perimeter-only project gets the inside row. A row returned from here
+        confined project gets the row it may reach. A row returned from here
         may still be outside — then no inside one exists, and the caller of
         this method refuses it as `outside_perimeter`.
 
@@ -835,22 +836,24 @@ class ModelRouter:
     ) -> OutsidePerimeter:
         caller = current_caller()
         project = caller.project_id if caller else None
+        border = caller.perimeter if caller else FOREIGN
         if model_id:
             what = (
                 f"Model {model_id!r} is served by {provider!r}, outside the "
-                f"perimeter project {project!r} is confined to"
+                f"{border} perimeter project {project!r} is confined to"
             )
         else:
             where = f" on provider {provider!r}" if provider else ""
             what = (
-                f"Project {project!r} is confined to the perimeter and every "
+                f"Project {project!r} is confined to the {border} perimeter and every "
                 f"model it holds for task {task}{where} is outside it"
             )
         return OutsidePerimeter(
             f"{what}; ask the operator",
             provider=provider,
             model_id=model_id,
-            hint={"kind": "outside_perimeter", "project": project, "see": "get_project",
+            hint={"kind": "outside_perimeter", "project": project,
+                  "perimeter": border, "see": "get_project",
                   "ask": "request_change"},
         )
 

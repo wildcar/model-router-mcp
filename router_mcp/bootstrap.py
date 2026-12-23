@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL, NATIONAL
 from router_mcp.accounting.fx import FxRates
 from router_mcp.adapters.base import ProviderAdapter
 from router_mcp.adapters.claude_api import PRICING_PAGE as anthropic_pricing_page
@@ -66,8 +67,8 @@ class ProviderSpec:
     seed_models: list[RegistryModel] = field(default_factory=list)
     # Where requests to it go (ADR-0011). Everything this build ships is a
     # hosted service except the models it computes itself; the CLI engines run
-    # here but send their prompt to their vendor, so they are outside too.
-    perimeter: str = "external"
+    # here but send their prompt to their vendor, so they stand where it does.
+    perimeter: str = FOREIGN
 
 
 @dataclass(slots=True)
@@ -329,6 +330,7 @@ def _build_adapters(settings: Settings) -> list[ProviderSpec]:
             id="yandex",
             display_name="Yandex SpeechKit (TTS)",
             adapter_key="yandex",
+            perimeter=NATIONAL,
             base_url=settings.yandex_tts_base_url,
             pricing_url="https://yandex.cloud/en/docs/speechkit/pricing",
             adapter=YandexSpeechKitAdapter(
@@ -427,7 +429,7 @@ def _build_adapters(settings: Settings) -> list[ProviderSpec]:
             display_name="Локальные модели",
             adapter_key="local",
             base_url=None,
-            perimeter="internal",
+            perimeter=INTERNAL,
             adapter=LocalAdapter(
                 models_dir=settings.local_models_dir,
                 max_concurrency=settings.local_max_concurrency,

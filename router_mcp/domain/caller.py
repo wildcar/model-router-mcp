@@ -24,6 +24,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 from router_mcp.domain.errors import Unauthenticated
+from router_mcp.domain.perimeter import FOREIGN
 
 # The built-in project every console run is booked to.
 CONSOLE_PROJECT_ID = "console"
@@ -38,9 +39,9 @@ class Caller:
     operator: bool = False
     # The grant is the whole registry. Only the console project has it.
     all_models: bool = False
-    # The project's requests stay inside the perimeter: a provider marked
-    # `external` is refused, granted or not (ADR-0011).
-    perimeter_only: bool = False
+    # The widest perimeter the project's requests may reach: a provider beyond
+    # it is refused, granted or not (ADR-0011). `foreign` is no border.
+    perimeter: str = FOREIGN
     # Roubles the project may spend in a calendar month; None for no limit
     # (wave D). Read by the router before a provider is called.
     limit_rub: float | None = None

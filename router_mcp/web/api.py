@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
 
+from router_mcp.domain.perimeter import FOREIGN, INTERNAL
 from router_mcp.domain.caller import Caller, require_caller
 from router_mcp.domain.errors import BadRequest, Conflict, NotConfigured, NotFound
 from router_mcp.domain.messages import (
@@ -64,7 +65,7 @@ def _narrowed(
     models: list[RegistryModel], grant, fence: frozenset[str] = frozenset()
 ) -> list[RegistryModel]:
     """Rows a caller may see: all of them, or the pairs of its grant — and,
-    for a perimeter-only project, none served from outside the perimeter."""
+    for a confined project, none served from beyond its perimeter."""
     return [
         m for m in models
         if (grant is None or (m.service_provider_id, m.model_id) in grant)
@@ -1239,7 +1240,7 @@ class ProviderRowBody(BaseModel):
     id: str
     display_name: str
     base_url: str
-    perimeter: str                      # internal | external
+    perimeter: str                      # internal | national | foreign
     catalog_scope: str | None = None    # full | browse; default follows the perimeter
     pricing_url: str | None = None
     currency: str | None = None         # USD | RUB; USD when left out
@@ -1924,7 +1925,10 @@ class ProjectBody(BaseModel):
     expires_at: str | None = None      # YYYY-MM-DD; a trial ends on a date
     app_url: str | None = None
     app_name: str | None = None
-    # Its requests never leave the perimeter (ADR-0011).
+    # The widest perimeter its requests may reach (ADR-0011): internal |
+    # national | foreign; left out means `foreign`, no border.
+    perimeter: str | None = None
+    # The older name: true is `internal`. `perimeter` wins.
     perimeter_only: bool = False
     # Roubles a calendar month; left out or null means no limit.
     limit_rub: float | None = None
@@ -1943,7 +1947,8 @@ class ProjectPatch(BaseModel):
     expires_at: str | None = None
     app_url: str | None = None
     app_name: str | None = None
-    perimeter_only: bool | None = None
+    perimeter: str | None = None       # internal | national | foreign
+    perimeter_only: bool | None = None  # the older name; `perimeter` wins
     limit_rub: float | None = None             # null removes the limit
     alert_thresholds: list[int] | None = None  # [] or null: no letters
     report_every: str | None = None            # "day" | "week"; null: no summary
@@ -1989,10 +1994,10 @@ async def _project_card(project_id: str) -> dict[str, Any]:
         # debits roubles, and nobody said what its dollar figure is worth for
         # this model. Their runs are booked `unpriced`.
         "unfactored": await _unfactored(models),
-        # Providers a perimeter-only project is refused on. The card marks the
-        # granted models served from there, so the flag's effect is visible
-        # before a client meets it as a 403.
-        "outside_providers": sorted(await core.db.get_external_provider_ids()),
+        # Providers beyond this project's perimeter. The card marks the granted
+        # models served from there, so the border is visible before a client
+        # meets it as a 403.
+        "outside_providers": sorted(await core.db.get_providers_beyond(project.perimeter)),
         # What its rows in the log ran on: the list a grant is filled from.
         "log_models": await core.db.project_log_pairs(project_id),
         # How the grant came to be what it is: the project's requests and the
@@ -2020,7 +2025,7 @@ async def _openai_names(project: ProjectRecord) -> dict[str, list[str]]:
 
     caller = Caller(
         project_id=project.id, name=project.name, all_models=project.all_models,
-        perimeter_only=project.perimeter_only,
+        perimeter=project.perimeter,
     )
     names = listed(await served_models(caller))
     return {
@@ -2088,7 +2093,7 @@ async def api_create_project(body: ProjectBody) -> dict[str, Any]:
         expires_at=body.expires_at,
         app_url=body.app_url,
         app_name=body.app_name,
-        perimeter_only=body.perimeter_only,
+        perimeter=body.perimeter or (INTERNAL if body.perimeter_only else FOREIGN),
         report_every=body.report_every,
         **money,
     )

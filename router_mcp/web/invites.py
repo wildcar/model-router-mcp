@@ -411,8 +411,8 @@ def _form_fields(form, names: set[str]) -> dict[str, Any]:
                  "expires_at", "interface", "app_url", "app_name"):
         if name in names:
             out[name] = str(form.get(name) or "").strip() or None
-    if "perimeter_only" in names:
-        out["perimeter_only"] = {"yes": True, "no": False}.get(str(form.get("perimeter_only")))
+    if "perimeter" in names:
+        out["perimeter"] = str(form.get("perimeter") or "") or None
     out["tasks"] = [str(v) for v in form.getlist("tasks")] or None
     models = []
     for value in form.getlist("models"):

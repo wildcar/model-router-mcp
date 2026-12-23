@@ -100,3 +100,20 @@ export function timeZoneLabel() {
   const sign = offset >= 0 ? '+' : '−';
   return `время местное (UTC${sign}${Math.abs(offset)})`;
 }
+
+// The three perimeters, nearest first: where a provider stands, and how far a
+// project's data may go. Each project border contains the ones before it.
+export const PERIMETERS = {
+  internal: {
+    label: 'локальный', help: 'Сервер в вашей сети, запросы её не покидают',
+    border: 'только локальный',
+  },
+  national: {
+    label: 'внешний национальный', help: 'Внешний сервис в вашей стране',
+    border: 'локальный и внешний национальный',
+  },
+  foreign: {
+    label: 'внешний зарубежный', help: 'Внешний сервис за рубежом',
+    border: 'любой, в том числе зарубежный',
+  },
+};
