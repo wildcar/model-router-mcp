@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-23 · эмбеддинги BotHub проверены на живом роутере
+- What: три модели ответили, списание в caps сошлось с ценами сайта; `voyage` добавлен в распознавание по имени.
+- Why: владелец обновил установку и прислал список эмбеддингов с сайта BotHub; vLLM пока не трогать.
+- Files: router_mcp/adapters/openai_compat.py, tests/test_embeddings.py, AGENTS/{SPEC,STATE}.md
+- Next: решение владельца о локальной `bge-m3`; затем картинки на `/v1` или волна G.
+
 ## 2026-12-23 · эмбеддинги: POST /v1/embeddings
 - What: задача `text-to-embeddings` у подключений `openai-compat` и вход в формате OpenAI; подмены модели нет, векторы в журнал не пишутся; модель узнаётся по имени, задачи строки можно задать на карточке (`tasks`, `tasks_by_hand`), синхронизация их не трогает.
 - Why: владелец выбрал эмбеддинги следующим шагом.

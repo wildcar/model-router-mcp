@@ -218,7 +218,7 @@ def test_tasks_set_by_hand_survive_a_sync_and_can_be_given_back(client, door):
 
 @pytest.mark.parametrize("model_id", [
     "bge-m3:latest", "text-embedding-3-small", "nomic-embed-text", "all-minilm-l6-v2",
-    "multilingual-e5-large", "gte-base", "qwen3-embedding-8b", "Qwen/Qwen3-Embedding-0.6B",
+    "multilingual-e5-large", "voyage-multimodal-3.5", "gte-base", "qwen3-embedding-8b", "Qwen/Qwen3-Embedding-0.6B",
     "embed-5-pro", "deepvk/USER-bge-m3",
 ])
 def test_an_embeddings_model_is_known_by_its_id(model_id):

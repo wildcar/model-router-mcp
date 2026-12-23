@@ -67,7 +67,7 @@ _VLLM_WAITING_RE = re.compile(
 # and nothing else, and one listed as a chat model is offered to chats, which it
 # cannot answer. A guess: the operator's word on the row outranks it.
 _EMBEDS_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:embed[a-z]*|bge|gte|e5|minilm|mpnet|sbert|labse)(?![a-z0-9])",
+    r"(?:^|[^a-z0-9])(?:embed[a-z]*|bge|gte|e5|minilm|mpnet|sbert|labse|voyage)(?![a-z0-9])",
     re.IGNORECASE,
 )
 # A probe stands in front of every request, so it may not take long itself.

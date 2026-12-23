@@ -1404,7 +1404,7 @@ vector is of no use in a model's context.
 - **Which model is one.** A catalog that names its outputs is believed
   (`architecture.output_modalities` with `embeddings`). Most name an id and
   nothing else, and then the id is read: a part of it that is `embed…`, `bge`,
-  `gte`, `e5`, `minilm`, `mpnet`, `sbert`, `labse`, and no `rerank`. Such a row
+  `gte`, `e5`, `minilm`, `mpnet`, `sbert`, `labse`, `voyage`, and no `rerank`. Such a row
   declares `text-to-embeddings` only, so an unpinned chat can no longer land on
   it. Where the guess is wrong the operator sets the tasks on the model's card:
   `PATCH /api/v1/registry/models/{provider}/{model_id}` with `tasks`, out of
