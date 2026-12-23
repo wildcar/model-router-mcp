@@ -10,6 +10,7 @@ import { api, query } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
 import { count as groupDigits, money, rub } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
+import { startRent } from '../components/rent.js';
 
 const $ = (id) => document.getElementById(id);
 const BUCKET_HEADS = {
@@ -62,6 +63,8 @@ function renderTotals(totals) {
       totals.unconfirmed_usd ? '/logs?unverified_cost=true' : null],
     ['условная стоимость подписки', `$${money(totals.notional_usd)}`,
       'не списывалась, в итог не входит', null],
+    ['оплачено помесячно', `${totals.rent_requests || 0} запросов`,
+      'делится между проектами ниже', null],
     ['без методики цены', `${totals.unpriced_requests} запросов`, null,
       totals.unpriced_requests ? '/logs?unverified_cost=true' : null],
     ['стоимость неизвестна (таймаут)', `${totals.unknown_requests} запросов`, null,
@@ -163,3 +166,4 @@ if (initial.group_by && BUCKET_HEADS[initial.group_by]) $('s-group').value = ini
 $('s-period').addEventListener('change', reload);
 $('s-group').addEventListener('change', reload);
 reload();
+startRent();

@@ -43,4 +43,44 @@
     <th scope="col" class="num">подтверждено</th>
   </tr></thead><tbody></tbody></table>
 </section>
+<section class="card">
+  <h2>Помесячная оплата</h2>
+  <p class="under">Арендованный сервер и подписка стоят одинаково при любой нагрузке. Поэтому
+    запросы к ним идут без цены, а сумма за месяц делится между проектами по тому, сколько
+    каждый занял. В лимит проекта эта сумма не входит.</p>
+  <div class="row">
+    <label>Месяц (UTC) <select id="r-month"></select></label>
+    <span class="spacer"></span>
+    <button id="r-new" class="small">Добавить платёж</button>
+  </div>
+  <form id="r-form" hidden>
+    <div class="row">
+      <label>Подключение <select id="r-provider"></select></label>
+      <label>Название <input id="r-name" type="text" placeholder="ChatGPT Plus" /></label>
+      <label>Сумма в месяц <input id="r-cost" type="number" min="0" step="any" /></label>
+      <label>Валюта
+        <select id="r-currency"><option value="USD">$</option><option value="RUB">₽</option></select>
+      </label>
+    </div>
+    <div class="row">
+      <label>Делить по
+        <select id="r-basis">
+          <option value="tokens">токенам</option>
+          <option value="seconds">времени работы</option>
+          <option value="requests">числу запросов</option>
+        </select>
+      </label>
+      <label>Доля роутера, % <input id="r-share" type="number" min="1" max="100" step="any" /></label>
+      <label>Первый месяц <input id="r-first" type="text" placeholder="2026-12" /></label>
+      <label>Последний месяц <input id="r-last" type="text" placeholder="ещё платим" /></label>
+    </div>
+    <div class="under">Доля роутера меньше 100%, если сервером или подпиской пользуются и помимо
+      роутера. У картинок нет токенов: где их рисуют, делите по времени.</div>
+    <div class="row">
+      <button id="r-save" type="submit">Сохранить</button>
+      <button id="r-cancel" type="button" class="small">Отмена</button>
+    </div>
+  </form>
+  <div id="r-items"></div>
+</section>
 {% endblock %}

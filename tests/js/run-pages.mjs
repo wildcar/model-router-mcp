@@ -188,6 +188,18 @@ const ROUTES = {
   '/api/v1/logs/2/neighbors': { newer_id: 1, older_id: 3 },
   '/api/v1/logs/images': fixture('images'),
   '/api/v1/usage': fixture('usage'),
+  '/api/v1/rent': {
+    month: '2026-12', current: true, months: ['2026-12', '2026-11'],
+    payments: [{ id: 3, provider_id: 'codex-oauth', name: 'ChatGPT', monthly_cost: 20,
+      currency: 'USD', basis: 'tokens', router_share: 0.5, first_month: '2026-11', last_month: null }],
+    items: [{ id: 3, provider_id: 'codex-oauth', name: 'ChatGPT', monthly_cost: 20,
+      currency: 'USD', basis: 'tokens', router_share: 0.5, fx_rate: 80, fx_date: '2026-12-23',
+      amount_rub: 800, unallocated_rub: 0, closed_at: null, requests_without_units: 2,
+      projects: [{ project_id: 'posinus', name: 'Posinus', requests: 5, units: 300, share: 0.75, amount_rub: 600 },
+        { project_id: '', name: '', requests: 1, units: 100, share: 0.25, amount_rub: 200 }] }],
+    by_project: [], bases: ['tokens', 'seconds', 'requests'] },
+  'PATCH /api/v1/rent/payments/3': { id: 3 },
+  'GET /api/v1/registry/providers': { items: [{ id: 'codex-oauth', display_name: 'Codex' }] },
   '/api/v1/health/summary': fixture('health-summary'),
   '/api/v1/retention': { log_retention_days: 90, blob_retention_days: 30,
     log_cutoff: '2026-04-27T00:00:00+00:00', blob_cutoff: '2026-06-26T00:00:00+00:00',
@@ -484,7 +496,7 @@ await runPage('logs', 'logs', async (doc, _calls, settleNow) => {
     doc.getElementById('tab-spend') === null && doc.getElementById('spend') === null);
 });
 
-await runPage('spend', 'spend', async (doc) => {
+await runPage('spend', 'spend', async (doc, calls, settleNow) => {
   const totals = text(doc, 's-totals');
   check('расход: подтверждённые и неподтверждённые ставки разведены',
     totals.includes('подтверждённые ставки') && totals.includes('неподтверждённые ставки'),
@@ -501,6 +513,25 @@ await runPage('spend', 'spend', async (doc) => {
     spendHeader);
   check('расход: ссылка на выгрузку ведёт на CSV',
     (doc.getElementById('s-export').attributes.href || '').includes('/usage/export'));
+  const rent = text(doc, 'r-items').replace(/\s/g, ' ');
+  check('аренда: сумма, доля роутера и оценка названы',
+    rent.includes('800,00 ₽') && rent.includes('доля роутера 50%') && rent.includes('это оценка'), rent);
+  check('аренда: проект и запросы без проекта',
+    rent.includes('Posinus') && rent.includes('600,00 ₽') && rent.includes('без проекта'), rent);
+  check('аренда: предупреждает о запросах без токенов', rent.includes('У картинок нет'), rent);
+  doc.getElementById('r-items').querySelectorAll('button')
+    .find((b) => b.textContent === 'Изменить').dispatch('click');
+  await settleNow();
+  check('аренда: форма заполнена', doc.getElementById('r-form').hidden === false
+    && String(doc.getElementById('r-cost').value) === '20'
+    && String(doc.getElementById('r-share').value) === '50');
+  doc.getElementById('r-last').value = '2026-12';
+  doc.getElementById('r-form').dispatch('submit', { preventDefault() {} });
+  await settleNow();
+  const saved = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/rent/payments/3'));
+  check('аренда: доля уходит дробью, месяц строкой',
+    Boolean(saved) && JSON.stringify(saved).includes('0.5') && JSON.stringify(saved).includes('2026-12'),
+    JSON.stringify(saved));
 });
 
 await runPage('images', 'images', async (doc, calls, settleNow) => {

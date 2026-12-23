@@ -56,7 +56,9 @@ class CostResult:
     #               money in every total;
     # "unpriced"  — there is no rate for what this request consumed. Not zero:
     #               zero is a claim, this is a gap;
-    # "amortized" — spread across a subscription pool.
+    # "amortized" — spread across a subscription pool;
+    # "rent"      — the provider is paid by the month (ADR-0011, wave G): the
+    #               request cost nothing by itself, the month is divided later.
     cost_source: str
     # "per_request" | "amortized_subscription" | "provider_factor" (the sum the
     # provider reported times a factor: by design it differs from that sum, so
@@ -145,6 +147,14 @@ def compute_cost(
     )
     result.currency = currency
     return result
+
+
+def rented(cost: CostResult) -> CostResult:
+    """A run on a provider paid by the month, before `settle`. A sum that was
+    charged or priced stays: a rented server may also bill per request."""
+    if cost.cost_usd == 0 and cost.cost_source in ("unpriced", "computed", "estimated"):
+        cost.cost_source, cost.breakdown = "rent", []
+    return cost
 
 
 def settle(cost: CostResult, rate: float | None, rate_date: str | None = None) -> CostResult:

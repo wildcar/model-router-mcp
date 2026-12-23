@@ -36,6 +36,7 @@ from router_mcp.notify.service import Notifier, build_notifier
 from router_mcp.projects import InviteService, Letters, ProjectService, RequestService
 from router_mcp.projects.limits import LimitWatch
 from router_mcp.projects.reports import ReportService
+from router_mcp.accounting.rent import RentService
 from router_mcp.providers import ProviderRows
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
@@ -102,6 +103,8 @@ class AppCore:
     # (ADR-0011, wave D). Both always present.
     fx: FxRates | None = None
     limits: LimitWatch | None = None
+    # Providers paid by the month, divided over the projects (wave G).
+    rent: RentService | None = None
     # The daily or weekly summary a project's contact may get by mail.
     reports: ReportService | None = None
     # The update from the console (SPEC 53): requests to the runner and its
@@ -585,6 +588,7 @@ async def build_core(settings: Settings) -> AppCore:
         notifier=notifier,
         fx=fx,
         limits=limits,
+        rent=RentService(db, fx),
         reports=ReportService(db, limits, notifier),
         updates=UpdateService(settings),
     )

@@ -1139,6 +1139,55 @@ async def api_refresh_fx() -> dict[str, Any]:
     return await core.fx.describe() | {"error": error}
 
 
+# --- rent (ADR-0011, wave G) ----------------------------------------------
+class RentBody(BaseModel):
+    provider_id: str | None = None
+    name: str | None = None
+    monthly_cost: float | None = None
+    currency: str | None = None        # USD | RUB
+    basis: str | None = None           # tokens | seconds | requests
+    router_share: float | None = None  # 0..1: the part that is the router's
+    first_month: str | None = None     # YYYY-MM; this month when left out
+    last_month: str | None = None      # null: still paid
+
+
+def _sent(body: BaseModel) -> dict[str, Any]:
+    return {name: getattr(body, name) for name in body.model_fields_set}
+
+
+@api_router.get("/rent")
+async def api_rent(month: str | None = None) -> dict[str, Any]:
+    """One month of the providers paid by the month: each payment in roubles
+    and the projects' parts. A closed month is final, an open one an estimate."""
+    return await get_core().rent.describe(month)
+
+
+@api_router.post("/rent/payments", status_code=201)
+async def api_add_rent(body: RentBody) -> dict[str, Any]:
+    return await get_core().rent.add(_sent(body))
+
+
+@api_router.patch("/rent/payments/{payment_id}")
+async def api_change_rent(payment_id: int, body: RentBody) -> dict[str, Any]:
+    """Months already closed keep the figures they were closed with."""
+    return await get_core().rent.change(payment_id, _sent(body))
+
+
+@api_router.delete("/rent/payments/{payment_id}")
+async def api_delete_rent(payment_id: int) -> dict[str, Any]:
+    await get_core().rent.delete(payment_id)
+    return {"id": payment_id, "deleted": True}
+
+
+@api_router.post("/rent/payments/{payment_id}/months/{month}/close")
+async def api_close_rent(payment_id: int, month: str) -> dict[str, Any]:
+    """Count a finished month anew, by the payment as it is written today."""
+    caller = require_caller()
+    return await get_core().rent.close_again(
+        payment_id, month, caller.user or caller.project_id
+    )
+
+
 # --- registry admin -----------------------------------------------------
 async def _provider_pricing_url(core, provider_id: str) -> str | None:
     """Fall back to the provider's price page when a manual row names no source."""

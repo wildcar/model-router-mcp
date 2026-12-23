@@ -766,11 +766,14 @@ the limit. A price or a factor typed on the row outranks the adapter.
    server runs `--scheduling-policy priority`. Still to be tried live. The local servers are
    vLLM (owner's documentation for one, the second expected to match); the
    field is to be tried on one of them once its owner agrees to the flag.
-3. **`router_share`.** Who decides which part of a server's rent belongs to
+3. **`router_share`**: answered on 2026-12-23, a fraction typed by the operator,
+   the whole by default. The question was: who decides which part of a server's rent belongs to
    the router's traffic when most of its work is its own: a fixed fraction
    typed by the operator (assumed here), or measured from the server's own
    counters.
-4. **Allocation basis.** `tokens` is assumed as the default.
+4. **Allocation basis**: `tokens` by default, chosen per payment. ChatGPT is
+   better divided by `seconds`, since its pictures report no tokens.
+   `notional_cost` was dropped: only the CLI engines report one.
 5. **The mail server and backups of `data/router.db`** on the new
    installation (the log is the only record of spend) — the owner decides
    later. TLS is settled: it will be terminated in front of the router.

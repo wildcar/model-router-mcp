@@ -35,6 +35,7 @@ const COST_MARKS = {
   estimated: '≈',
   manual: '✎',
   amortized: '∿',
+  rent: '⌂',
   provider_notional: '( )',
   unpriced: '—',
   cost_unknown: '?',

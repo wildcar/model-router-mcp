@@ -77,7 +77,8 @@ function summary(run, labels) {
   // Nor where the sum came through a factor: it differs by that factor on purpose.
   if (provider != null && provider > 0 && run.cost.currency !== 'RUB'
       && !run.cost.factored
-      && run.cost.source !== 'provider' && run.cost.source !== 'provider_notional') {
+      && run.cost.source !== 'provider' && run.cost.source !== 'provider_notional'
+      && run.cost.source !== 'rent') {
     const apart = Math.abs((run.cost.value || 0) - provider)
       > Math.max(0.0001, 0.02 * provider);
     head.appendChild(el('span', `поставщик: ${money(provider)}${apart ? ' ≠' : ''}`, {

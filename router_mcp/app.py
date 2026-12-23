@@ -338,6 +338,20 @@ async def report_loop(core, interval_seconds: int = REPORT_CHECK_SECONDS) -> Non
         await asyncio.sleep(interval_seconds)
 
 
+# A month is closed within the hour after it may be; nothing waits for it.
+RENT_CHECK_SECONDS = 3600
+
+
+async def rent_loop(core, interval_seconds: int = RENT_CHECK_SECONDS) -> None:
+    """Close the finished months of the providers paid by the month."""
+    while True:
+        try:
+            await core.rent.close_due()
+        except Exception:  # pragma: no cover - the timer must survive anything
+            logger.warning("Closing the rent of a month failed", exc_info=True)
+        await asyncio.sleep(interval_seconds)
+
+
 _LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 _LOCAL_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
@@ -397,6 +411,7 @@ def build_app(settings: Settings | None = None) -> FastAPI:
                     retention_sweep_loop(core, settings.retention_sweep_interval_seconds)
                 )
             )
+        tasks.append(asyncio.create_task(rent_loop(core)))
         if core.notifier is not None and core.notifier.writes_letters:
             tasks.append(asyncio.create_task(report_loop(core)))
         try:

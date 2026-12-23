@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-23 · волна G: помесячная оплата делится между проектами
+- What: платёж за подключение (сумма, валюта, доля роутера, основа деления, месяцы), запросы к нему с `cost_source = 'rent'`, автоматическое закрытие месяца, раздел «Помесячная оплата» на «Расходе», API `/rent`.
+- Why: последняя волна ADR-0011; владелец предложил начать с подписки `codex-oauth`.
+- Files: router_mcp/{accounting/rent.py,storage/rent.py,accounting/cost.py,routing/router.py,web/api.py,app.py}, router_mcp/web/static/js/components/rent.js, router_mcp/web/templates/spend.html, tests/test_rent.py
+- Next: выкладка, сумма подписки от владельца, первое закрытие 1 января.
+
 ## 2026-12-23 · списание BotHub за картинки учитывается
 - What: `openai-compat` просит `bothub.include_usage` и для картинок, caps идут в стоимость и в лимит; `gpt-image-2` и `gpt-image-1-mini` проверены живьём через `/v1/images`.
 - Why: без цены в реестре картинка BotHub проходила мимо лимита проекта.

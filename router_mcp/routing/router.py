@@ -25,6 +25,7 @@ from router_mcp.accounting.cost import (
     CostResult,
     billing_unit,
     compute_cost,
+    rented,
     settle,
 )
 from router_mcp.accounting.fx import FxRates
@@ -1257,6 +1258,9 @@ class ModelRouter:
                     will_call_provider.cost_factor if will_call_provider else None
                 ),
                 names_debit=bool(will_call_provider and will_call_provider.caps_price),
+                is_rented=bool(
+                    will_call and await self._is_rented(will_call.service_provider_id)
+                ),
             ),
             "plan": [
                 {
@@ -1276,6 +1280,7 @@ class ModelRouter:
         currency: str = "USD",
         provider_factor: float | None = None,
         names_debit: bool = False,
+        is_rented: bool = False,
     ) -> dict[str, Any]:
         """A price before the money is spent, in the provider's `currency`.
 
@@ -1284,6 +1289,11 @@ class ModelRouter:
         answer is "неизвестна" — never a confident zero (§7.5).
         """
         out = self._estimate_native(request, model, provider_factor, names_debit)
+        if is_rented and out["source"] in ("unpriced", "computed", "estimated") and not out["value"]:
+            out = {
+                "value": 0.0, "source": "rent",
+                "assumption": "поставщик оплачен помесячно, отдельной цены у запроса нет",
+            }
         return out | {"currency": currency}
 
     def _estimate_native(
@@ -1880,6 +1890,10 @@ class ModelRouter:
             return json.dumps(inputs, ensure_ascii=False)[:_TEXT_TRUNCATE]
         return None
 
+    async def _is_rented(self, provider_id: str, at: datetime | None = None) -> bool:
+        month = (at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m")
+        return await self._db.provider_is_rented(provider_id, month)
+
     async def _price(
         self,
         request: RouterRequest,
@@ -1916,6 +1930,8 @@ class ModelRouter:
             # usage. The sum is booked, against a limit as well, and labelled
             # so nobody reconciles an invoice with it.
             cost.cost_source = "estimated"
+        if await self._is_rented(model.service_provider_id, started_at):
+            rented(cost)
         settle(cost, rate.usd_rub if rate else None, rate.date if rate else None)
         return cost
 

@@ -44,7 +44,7 @@ function costMismatch(r) {
   // Booked through a factor: the sum differs from the provider's by design.
   if (r.pricing_mode === 'provider_factor') return false;
   if (r.cost_source === 'provider' || r.cost_source === 'provider_notional'
-      || r.cost_source === 'amortized') return false;
+      || r.cost_source === 'amortized' || r.cost_source === 'rent') return false;
   return Math.abs((r.cost_usd || 0) - provider) > Math.max(0.0001, 0.02 * provider);
 }
 

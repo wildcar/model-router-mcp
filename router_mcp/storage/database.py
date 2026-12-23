@@ -30,6 +30,7 @@ from router_mcp.domain.task import Task
 from router_mcp.registry.models import PriceSchedule, RegistryModel
 from router_mcp.storage.invites import INVITES_SCHEMA, InviteTables
 from router_mcp.storage.projects import PROJECTS_SCHEMA, ProjectTables
+from router_mcp.storage.rent import RENT_SCHEMA, RentTables
 from router_mcp.storage.requests import REQUESTS_SCHEMA, RequestTables
 
 
@@ -176,7 +177,7 @@ class RequestLogRecord:
     usage_raw: dict[str, Any] = field(default_factory=dict)
     cost_usd: float = 0.0
     # "computed" | "estimated" | "manual" | "amortized" | "provider"
-    # | "provider_notional" | "unpriced" | "cost_unknown"
+    # | "provider_notional" | "rent" | "unpriced" | "cost_unknown"
     cost_source: str = "computed"
     pricing_mode: str = "per_request"
     latency_ms: int | None = None
@@ -418,7 +419,7 @@ def _json_object(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-class Database(ProjectTables, InviteTables, RequestTables):
+class Database(ProjectTables, InviteTables, RequestTables, RentTables):
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
@@ -492,7 +493,14 @@ class Database(ProjectTables, InviteTables, RequestTables):
                     name TEXT NOT NULL,
                     monthly_cost REAL NOT NULL DEFAULT 0,
                     monthly_quota_units REAL,
+                    -- The first and the last month paid for, YYYY-MM.
                     period_start TEXT,
+                    period_end TEXT,
+                    currency TEXT NOT NULL DEFAULT 'USD',
+                    -- What the month is divided by, and the part of it that
+                    -- belongs to requests through the router (ADR-0011, wave G).
+                    allocation_basis TEXT NOT NULL DEFAULT 'tokens',
+                    router_share REAL NOT NULL DEFAULT 1,
                     created_at DATETIME NOT NULL,
                     FOREIGN KEY(service_provider_id) REFERENCES service_providers(id) ON DELETE CASCADE
                 );
@@ -638,6 +646,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
                 + PROJECTS_SCHEMA
                 + INVITES_SCHEMA
                 + REQUESTS_SCHEMA
+                + RENT_SCHEMA
             )
             await conn.commit()
         await self._add_missing_columns()
@@ -768,6 +777,13 @@ class Database(ProjectTables, InviteTables, RequestTables):
             "retired_by": "TEXT",
             # ADR-0014: null until the next sync of a catalog that has an order.
             "catalog_rank": "INTEGER",
+        },
+        # Wave G of ADR-0011. The table was created empty by every earlier build.
+        "subscriptions": {
+            "period_end": "TEXT",
+            "currency": "TEXT NOT NULL DEFAULT 'USD'",
+            "allocation_basis": "TEXT NOT NULL DEFAULT 'tokens'",
+            "router_share": "REAL NOT NULL DEFAULT 1",
         },
         "request_logs": {
             "finish_reason": "TEXT",
@@ -1664,7 +1680,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
             # rows spread a subscription — neither comparison means anything.
             clauses.append(
                 "provider_cost_usd IS NOT NULL AND provider_cost_usd > 0 "
-                "AND cost_source NOT IN ('provider', 'provider_notional', 'amortized') "
+                "AND cost_source NOT IN ('provider', 'provider_notional', 'amortized', 'rent') "
                 # A rouble provider reports the upstream dollar price and
                 # debits roubles: the two figures are in different units.
                 "AND COALESCE(cost_currency, 'USD') = 'USD' "
@@ -1966,6 +1982,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
     _UNCONFIRMED_SOURCES = ("estimated",)
     _NOTIONAL_SOURCES = ("provider_notional",)
     _NO_METHOD_SOURCES = ("unpriced",)
+    _RENT_SOURCES = ("rent",)
     _UNKNOWN_SOURCES = ("cost_unknown",)
 
     async def get_spend(
@@ -2025,6 +2042,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
                    {_sum(self._CONFIRMED_SOURCES, "cost_rub")} AS confirmed_rub,
                    {_sum(self._UNCONFIRMED_SOURCES, "cost_rub")} AS unconfirmed_rub,
                    {_count(self._NO_METHOD_SOURCES)} AS unpriced_requests,
+                   {_count(self._RENT_SOURCES)} AS rent_requests,
                    {_count(self._UNKNOWN_SOURCES)} AS unknown_requests,
                    SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errors
             FROM request_logs
@@ -2054,6 +2072,7 @@ class Database(ProjectTables, InviteTables, RequestTables):
             "confirmed_rub": sum(r["confirmed_rub"] for r in items),
             "unconfirmed_rub": sum(r["unconfirmed_rub"] for r in items),
             "unpriced_requests": sum(r["unpriced_requests"] for r in items),
+            "rent_requests": sum(r["rent_requests"] for r in items),
             "unknown_requests": sum(r["unknown_requests"] for r in items),
             "errors": sum(r["errors"] for r in items),
         }

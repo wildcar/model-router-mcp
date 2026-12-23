@@ -98,7 +98,7 @@ on it; adapters never touch storage/mcp directly.
 46. ✅ Limits in roubles: a provider prices in its own currency (`USD` or `RUB`), a gateway's reported sum is turned into its real debit by a per-model `cost_factor`, every priced log row carries `cost_rub` at the Central Bank's rate of the day, a project may have a monthly `limit_rub`, and a threshold crossed sends one letter. See «Roubles and the monthly limit». [wave D]
 47. ✅ Requests: a project asks for models or a limit through its token, the operator approves, edits or rejects in the console, and both sides have one thread. Applicants and projects are written to by mail. See «Requests and letters (47)». [wave E]
 48. ✅ The owner of a shared server goes first: a per-provider cap and queue in the router, a load probe, a priority value where the server takes one. See «The owner of a server goes first (48)». Not checked on a live vLLM yet. [wave F]
-49. ⏳ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. [wave G]
+49. ✅ Monthly rent of a server or a subscription is spread over the projects that used it, at the month's close, and never counted against a limit. See «Rent (49)». [wave G]
 50. ✅ The service says how it is called before anyone is signed in: `GET /llms.txt`, a `WWW-Authenticate: Bearer` challenge and a `hint` on every 401, a JSON 404 under `/.well-known/`, and a line on the login page. See «What a caller without credentials is told».
 51. ✅ A new project comes in by invitation and by nothing else: the administrator issues a one-time link, its holder (a person on a page or an agent over JSON) fills in an application, asks questions in a thread and, once the administrator approves, collects the project's token at the same link, once. Both sides are plain HTTP calls, so a model can work either. See «Invitations». [ADR-0011, §7a]
 52. ✅ A caller without access is bounded before any token is checked: per client address the nginx template limits requests (`/mcp` and the API; the sign-in page and invitation links separately) and connections, and the application counts unknown tokens and stops looking them up, while a live token from the same address still passes. See «Who is calling» and «Deployment».
@@ -1088,11 +1088,42 @@ before.
 (`{in_flight, waiting}`) for the operator; a project token is shown neither.
 Console: «Подключения» has the «Нагрузка» column and the fields on the form.
 
-### Planned (49)
+### Rent (49)
 
-- **Rent.** A provider paid by the month logs its requests at zero with
-  `cost_source='rent'`; the month's close writes each project's share. Rent
-  is shown beside spend and is not part of the limit.
+A provider paid by the month (a rented server, a ChatGPT subscription) has a
+payment: a row of `subscriptions` with `name`, `monthly_cost`, `currency`
+(`USD` | `RUB`), `basis` (`tokens` | `seconds` | `requests`), `router_share`
+(more than 0, at most 1: the part of the bill that is the router's, typed by
+the operator) and the first and last month it was paid, `YYYY-MM`, UTC. A
+provider may have several.
+
+- **A request** to a provider with a payment in force that nobody charged or
+  priced is booked at zero with `cost_source = 'rent'`. A price on the row, a
+  factor or a sum the provider names stays as it was. Nothing changes in who
+  may call it past a spent limit.
+- **A month** is worth `monthly_cost × router_share`, in roubles at the rate of
+  the month's last day (today's, while it runs), and is divided in proportion
+  to the units of each project's successful requests, to the kopeck. The whole
+  sum is divided however little was used; with no use at all it stays
+  undivided. `seconds` is the time the requests took, the wait in the queue
+  included. Requests without units (a picture has no tokens) are counted and
+  shown, so that the operator picks another basis.
+- **The close.** An hourly timer closes a month three hours after it ends:
+  `rent_closings` and `rent_allocations` keep the figures, and a later change
+  of the payment does not touch them. A dollar payment waits until there is a
+  rate. A payment entered later closes its past months from the journal. The
+  operator can count a finished month anew.
+- **Never in `limit_rub`**, in the spend totals, or in what a project reads.
+
+| Endpoint (operator only) | Does |
+|---|---|
+| `GET /rent?month=` | `{month, current, months, payments, items, by_project}`; an item has `amount_rub`, `unallocated_rub`, `closed_at`, `requests_without_units` and `projects[] {project_id, name, requests, units, share, amount_rub}` |
+| `POST /rent/payments`, `PATCH /rent/payments/{id}` | `{provider_id, name, monthly_cost, currency, basis, router_share, first_month, last_month}` |
+| `DELETE /rent/payments/{id}` | only while it has no closed month; otherwise set `last_month` |
+| `POST /rent/payments/{id}/months/{month}/close` | count a finished month anew |
+
+`/usage` totals and rows add `rent_requests`. Console: «Расход», «Помесячная
+оплата».
 
 Error codes, in the existing envelope.
 
@@ -1866,6 +1897,7 @@ and accounting has one rule.
 | `provider_notional` | the provider named the sum, a subscription paid for it, no money moved |
 | `unpriced` | the request consumed something no rate covers. Not zero: zero is a claim |
 | `amortized` | spread across a subscription pool |
+| `rent` | the provider is paid by the month; the month is divided, not the request |
 | `cost_unknown` | a read timeout: probably executed and billed, never reported |
 
 Since wave D of ADR-0011 the sum is counted in the provider's currency and then
