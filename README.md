@@ -42,8 +42,9 @@ client.chat.completions.create(
 )
 ```
 
-`GET /v1/models`, `POST /v1/embeddings` and `POST /v1/chat/completions` are served, the last with `stream`,
-`tools` and `response_format`. The project's grant, its monthly limit and the
+`GET /v1/models`, `POST /v1/embeddings`, `POST /v1/images/generations`,
+`POST /v1/images/edits` and `POST /v1/chat/completions` are served, the last with
+`stream`, `tools` and `response_format`. The project's grant, its monthly limit and the
 journal apply as on the other two APIs. Streaming and function calls need the
 model to be on an OpenAI-compatible connection («Подключения» in the console);
 the built-in adapters answer text. See `docs/adr/0013-openai-shaped-door.md`.

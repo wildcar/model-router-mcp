@@ -3,8 +3,8 @@
 **Status:** Accepted. The owner asked for the door on 2026-12-21 and named the
 goal; the design below is the agent's and has not been reviewed by the owner
 yet. Chat and models are implemented and checked with the official OpenAI
-client against a local Ollama, embeddings since 2026-12-23 (section 10); the
-rest of OpenAI's API (images, audio) is not.
+client against a local Ollama, embeddings and pictures since 2026-12-23
+(sections 10 and 11); the rest of OpenAI's API (audio) is not.
 **Date:** 2026-12-21
 **Deciders:** wildcar, with the agent
 **Scope:** new `router_mcp/web/openai_api.py` (the routes) and
@@ -250,6 +250,29 @@ because not every server knows the format.
 Not done: OpenRouter's own embeddings endpoint (its models are not in the
 catalog the router reads), reranking.
 
+### 11. Pictures (2026-12-23)
+
+`/v1/images/generations` and `/v1/images/edits` are a mapping onto two tasks
+the router already had, so any adapter that draws answers there.
+
+**`response_format` is the router's.** OpenAI's own image models reject the
+field and older servers need it, so forwarding it breaks one or the other. The
+picture is in the blob store anyway: it goes back inline by default, or as a
+signed link that expires. The default differs from OpenAI's for its oldest
+models, which answered with links.
+
+**A provider's own link is passed on, not fetched.** Failing the request would
+lose a picture that is already paid for, and downloading an address a remote
+server wrote opens the router's network to it. A client that reads only
+`b64_json` gets nothing from such a server; for one of those the operator sets
+`{"response_format": "b64_json"}` in the row's `default_params`.
+
+**`n` above one is a promise.** An adapter that draws one picture at a time
+refuses it. Other parameters keep the rule of section 4: dropped and named.
+
+Not done: `stream` with partial pictures, `/v1/images/variations`, a JSON body
+for edits, translating `size` into the aspect ratio OpenRouter reads.
+
 ## Consequences
 
 - A service on the OpenAI API moves by changing the base URL and the key,
@@ -277,8 +300,7 @@ catalog the router reads), reranking.
 
 Not done, in the order they are likely to be asked for:
 
-1. `POST /v1/images/generations`, `/v1/audio/transcriptions`,
-   `/v1/audio/speech`. The tasks exist; the routes are a mapping each.
+1. `/v1/audio/transcriptions`, `/v1/audio/speech`. The tasks exist; the routes are a mapping each.
 2. Function calls and streaming on the built-in `openrouter`, `deepseek` and
    `claude-api` adapters.
 3. A name of the project's own for a pair (an alias), so the operator can move

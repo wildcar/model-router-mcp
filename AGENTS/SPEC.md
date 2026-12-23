@@ -106,6 +106,7 @@ on it; adapters never touch storage/mcp directly.
 54. ✅ An OpenAI-compatible API on `/v1`: `GET /v1/models` and `POST /v1/chat/completions`, with `stream`, `tools` and `response_format`, behind the same project token, grant, limit and journal. A client written for OpenAI changes its base URL and key. Streaming and function calls are real on `openai-compat` connections; the built-in adapters answer text, whole. See «The OpenAI-compatible API (54)». [ADR-0013]
 55. ✅ Embeddings: the task `text-to-embeddings` on `openai-compat` connections and `POST /v1/embeddings` in OpenAI's shape, behind the same token, grant, limit, queue and journal. The model is always the one the caller named. See «Embeddings (55)». [ADR-0013]
 55. ✅ A project's contact may get a summary by mail, daily or weekly: requests, failures, tokens and roubles by model for the last finished period. Off unless the operator turns it on. See «Summary letters (55)».
+56. ✅ Pictures on `/v1`: `POST /v1/images/generations` and `POST /v1/images/edits` in OpenAI's shape, over the tasks `text-to-image` and `image-to-image` of any connection. See «Pictures on /v1 (56)». [ADR-0013]
 
 ## Tasks, media and billing groups (30)
 
@@ -1302,10 +1303,11 @@ the project token. The door takes a project token only.
 
 | Route | Answers |
 |---|---|
-| `GET /v1/models` | `{object: "list", data: [...]}`: the granted, live rows that declare `text-to-text`, `image-to-text` or `text-to-embeddings`. Each has OpenAI's `id`, `object`, `created`, `owned_by` and the router's `provider`, `model_id`, `display_name`, `tasks`, `context_length` |
+| `GET /v1/models` | `{object: "list", data: [...]}`: the granted, live rows that declare `text-to-text`, `image-to-text`, `text-to-embeddings`, `text-to-image` or `image-to-image`. Each has OpenAI's `id`, `object`, `created`, `owned_by` and the router's `provider`, `model_id`, `display_name`, `tasks`, `context_length` |
 | `GET /v1/models/{name}` | one of them; 404 for a name the project does not hold |
 | `POST /v1/chat/completions` | a `chat.completion`, or with `stream: true` server-sent `chat.completion.chunk` events closed by `data: [DONE]` |
 | `POST /v1/embeddings` | a `list` of `embedding` objects, see below (55) |
+| `POST /v1/images/generations`, `POST /v1/images/edits` | `{created, data: [...]}`, see below (56) |
 | anything else under `/v1` | 404 `not_found` |
 
 - **A model's name** is the registry id. An id served by two of the project's
@@ -1372,7 +1374,7 @@ the project token. The door takes a project token only.
   never the bytes, and a parameter above 8000 characters of JSON as its size.
   An answer of function calls is stored as their JSON in the answer's text.
 
-Not served: images, audio, the Responses API, CORS.
+Not served: audio, the Responses API, `/v1/images/variations`, CORS.
 
 ### Embeddings (55)
 
@@ -1411,6 +1413,34 @@ vector is of no use in a model's context.
   those the connection's adapter runs. Tasks set by hand
   (`tasks_by_hand: true`) survive every sync; `tasks: []` gives them back to
   the catalog, whose set returns with the next sync.
+
+### Pictures on /v1 (56)
+
+`POST /v1/images/generations` (JSON) runs `text-to-image`,
+`POST /v1/images/edits` (a multipart form) runs `image-to-image`. Any adapter
+that has the task serves them.
+
+- **The request.** `model` is required on both, `prompt` on generations (some
+  editing models take none). `user` is `external_user_id`, `fallback` is the
+  router's (in a form, a policy name or its JSON). `n` is 1 to 10, and above 1
+  it is a required parameter: a model that draws one picture refuses instead of
+  returning fewer. `stream: true` is refused. The other fields are parameters;
+  one the adapter does not read is named in `x_router.ignored_params`.
+  `openai-compat` forwards `size`, `quality`, `n`, `background`, `moderation`,
+  `output_format`, `output_compression`, `style`, `input_fidelity`.
+- **An edit's files.** `image` or `image[]`, repeated, and one `mask`, which
+  travels with the role `mask`. Their type is read from the bytes: PNG, JPEG,
+  WebP or GIF, anything else is 400. OpenRouter has no mask and receives it as
+  one more reference picture.
+- **The answer.** `created`, `data[]` and `x_router`; `usage` in OpenAI's
+  `input_tokens` / `output_tokens` when the provider counted tokens.
+  `response_format` is served by the router and never forwarded. `b64_json` is
+  the default. `url` is a signed link that lives `PUBLIC_BLOB_URL_TTL_SECONDS`;
+  an installation without public links refuses it before the run. A picture the
+  provider gave only as its own link is returned as that link in `url`, in
+  either format; the router does not fetch it.
+- **The journal** has `tool = "v1/images/generations"` or `"v1/images/edits"`;
+  the pictures of both directions are in the blob store, as on the other APIs.
 
 ### Web search (normalized `web_search`)
 

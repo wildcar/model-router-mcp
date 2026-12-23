@@ -88,8 +88,17 @@ client.chat.completions.create(
   (`fallback` is refused), and a change of model means indexing again.
   LangChain's `OpenAIEmbeddings` sends OpenAI's own token ids by default, which
   mean nothing to another model: set `check_embedding_ctx_length=False`.
-- **Not served:** images, audio, the Responses API. They answer
-  404; keep calling `/api/v1` or MCP for images and speech.
+- **Pictures:** `POST /v1/images/generations` and `POST /v1/images/edits`
+  (`client.images.generate`, `client.images.edit` with `image`, `mask`).
+  `GET /v1/models` marks these models with `text-to-image` and
+  `image-to-image`. The answer is `b64_json` unless you ask for
+  `response_format="url"`: that link is signed and lives for minutes, so
+  download the picture at once. If the provider keeps the picture on its own
+  host, you get its link in `url` whatever you asked for: read both fields.
+  `size`, `quality` and the like depend on the model, and what was not used is
+  named in `x_router.ignored_params`. Set a client timeout of a few minutes.
+- **Not served:** audio, the Responses API. They answer
+  404; keep calling `/api/v1` or MCP for speech.
 - **`user`** is your end-user key, the same thing as `external_user_id`.
 - **Errors** arrive as OpenAI's clients expect them
   (`{"error": {message, type, code}}`), so the SDK raises its usual

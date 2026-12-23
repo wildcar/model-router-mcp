@@ -3,7 +3,8 @@
 A program written against `https://api.openai.com/v1`, or against a gateway
 that copies it, changes two settings, the base URL and the key, and keeps
 working: `GET /v1/models`, `POST /v1/chat/completions` with and without
-`stream`, `POST /v1/embeddings`.
+`stream`, `POST /v1/embeddings`, `POST /v1/images/generations` and
+`POST /v1/images/edits`.
 
 Nothing is decided here. A request is translated into a `RouterRequest` and
 goes through `ModelRouter.dispatch` like one from `/mcp` or `/api/v1`, so the
@@ -26,15 +27,18 @@ from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.datastructures import UploadFile
 
 from router_mcp.domain import stream
 from router_mcp.domain.caller import Caller
 from router_mcp.domain.errors import BadRequest, NotFound, RouterError
-from router_mcp.domain.messages import RouterRequest
+from router_mcp.domain.messages import Attachment, RouterRequest
+from router_mcp.domain.pictures import picture_mime
 from router_mcp.domain.task import Task
 from router_mcp.registry.models import RegistryModel
 from router_mcp.routing.router import DispatchResult
 from router_mcp.runtime import get_core
+from router_mcp.web import public_blobs
 from router_mcp.web.access import api_gate, project_api
 from router_mcp.web.api import _narrowed, parse_fallback
 from router_mcp.web.views import openai_error_envelope
@@ -47,10 +51,14 @@ openai_router = APIRouter(prefix=OPENAI_PREFIX, dependencies=[Depends(api_gate)]
 CHAT_TASKS = (Task.TEXT_TO_TEXT, Task.IMAGE_TO_TEXT)
 
 # What `GET /v1/models` lists: every row some route here can run.
-SERVED_TASKS = (*CHAT_TASKS, Task.TEXT_TO_EMBEDDINGS)
+IMAGE_TASKS = (Task.TEXT_TO_IMAGE, Task.IMAGE_TO_IMAGE)
+SERVED_TASKS = (*CHAT_TASKS, Task.TEXT_TO_EMBEDDINGS, *IMAGE_TASKS)
 
 # OpenAI's own bound on one embeddings request.
 MAX_INPUTS = 2048
+
+# And on the pictures of one images request.
+MAX_PICTURES = 10
 
 # Body fields this layer reads itself; everything else is a model parameter.
 _OWN_FIELDS = ("model", "messages", "stream", "stream_options", "user", "n", "fallback")
@@ -465,6 +473,167 @@ async def embeddings(http_request: Request):
     )
 
 
+# --- pictures -----------------------------------------------------------------
+
+
+def _count(value: Any) -> int:
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)  # a form has no numbers
+    if type(value) is not int or not 1 <= value <= MAX_PICTURES:
+        raise _bad(f"`n` must be a whole number from 1 to {MAX_PICTURES}", "n")
+    return value
+
+
+def _form_fallback(value: Any) -> Any:
+    """A form carries the policy as its name or as the object's JSON."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            return json.loads(value)
+        except ValueError as exc:
+            raise _bad("`fallback` is not valid JSON", "fallback") from exc
+    return value
+
+
+async def _pictures(
+    body: dict[str, Any], http_request: Request, task: Task, tool: str,
+    attachments: list[Attachment],
+) -> JSONResponse:
+    name = body.get("model")
+    if not isinstance(name, str) or not name.strip():
+        raise _bad("`model` is required: a name from GET /v1/models", "model")
+    name = name.strip()
+    prompt = body.get("prompt")
+    if prompt is not None and not isinstance(prompt, str):
+        raise _bad("`prompt` must be a string", "prompt")
+    if task is Task.TEXT_TO_IMAGE and not (prompt or "").strip():
+        raise _bad("`prompt` is required: what to draw", "prompt")
+    user = body.get("user")
+    if user is not None and not isinstance(user, str):
+        raise _bad("`user` must be a string", "user")
+    if body.get("stream") not in (None, False, "false"):
+        raise _bad("`stream` is not served for pictures: the answer comes whole", "stream")
+    shape = body.get("response_format") or "b64_json"
+    if shape not in ("b64_json", "url"):
+        raise _bad("`response_format` must be `b64_json` or `url`", "response_format")
+    core = get_core()
+    if shape == "url" and public_blobs.missing_settings(core.settings):
+        # Before the run: a picture that cannot be handed over is still paid for.
+        raise _bad(
+            "`response_format: url` is not available: this installation gives out no "
+            "public links. Ask for `b64_json`", "response_format",
+        )
+    params = {
+        key: value for key, value in body.items()
+        if key not in ("model", "prompt", "user", "stream", "response_format", "fallback",
+                       "image", "image[]", "mask")
+        and value is not None
+    }
+    if "n" in params:
+        params["n"] = _count(params["n"])
+        if params["n"] == 1:
+            del params["n"]
+    model_id, provider = await _pair_of(name)
+    result = await core.router.dispatch(RouterRequest(
+        task=task,
+        external_user_id=(user or "").strip()[:200] or ANONYMOUS,
+        model_id=model_id,
+        provider_hint=provider,
+        text=prompt or None,
+        attachments=attachments,
+        params=params,
+        # Fewer pictures than were asked for is a different answer.
+        required_params=("n",) if "n" in params else (),
+        fallback=parse_fallback(body.get("fallback")),
+        channel="api",
+        tool=tool,
+        client_id=http_request.headers.get("x-router-client") or None,
+    ))
+    answer: dict[str, Any] = {
+        "created": int(time.time()),
+        "data": [
+            _picture(att, shape) for att in result.response.attachments if att.kind == "image"
+        ],
+    }
+    usage = result.response.usage
+    if usage.prompt_tokens is not None or usage.completion_tokens is not None:
+        spent, drawn = usage.prompt_tokens or 0, usage.completion_tokens or 0
+        answer["usage"] = {
+            "input_tokens": spent,
+            "output_tokens": drawn,
+            "total_tokens": usage.total_tokens or spent + drawn,
+        }
+        details = (usage.raw or {}).get("input_tokens_details")
+        if isinstance(details, dict):
+            answer["usage"]["input_tokens_details"] = details
+    answer["x_router"] = _x_router(result)
+    return JSONResponse(answer, headers=_headers(result.log_id))
+
+
+def _picture(att: Attachment, shape: str) -> dict[str, Any]:
+    """One picture in the form the caller asked for. One that the provider left
+    on its own host goes back as that link: it is paid for, and fetching an
+    address somebody else wrote is not this door's business."""
+    core = get_core()
+    if shape == "url" and att.ref:
+        link = public_blobs.make_url(core.settings, att.ref)
+        if link:
+            return {"url": link}
+    data = att.data
+    if data is None and att.ref and core.blobs.exists(att.ref):
+        data = core.blobs.load(att.ref)
+    if data is not None:
+        return {"b64_json": base64.b64encode(data).decode()}
+    url = att.url or ""
+    if url.startswith("data:") and ";base64," in url and shape == "b64_json":
+        return {"b64_json": url.split(";base64,", 1)[1]}
+    return {"url": url}
+
+
+@openai_router.post("/images/generations")
+@project_api
+async def image_generations(http_request: Request):
+    return await _pictures(
+        await _body(http_request), http_request, Task.TEXT_TO_IMAGE,
+        "v1/images/generations", [],
+    )
+
+
+@openai_router.post("/images/edits")
+@project_api
+async def image_edits(http_request: Request):
+    kind = http_request.headers.get("content-type", "").lower()
+    if not kind.startswith("multipart/form-data"):
+        raise _bad("An edit is sent as multipart/form-data with the picture in `image`", "image")
+    async with http_request.form() as form:
+        sources = [*form.getlist("image"), *form.getlist("image[]")]
+        masks = form.getlist("mask")
+        if not sources:
+            raise _bad("`image` is required: the picture to change", "image")
+        if len(sources) > 16:
+            raise _bad("`image` holds more than 16 pictures", "image")
+        if len(masks) > 1:
+            raise _bad("Only one `mask` is taken", "mask")
+        attachments = [await _uploaded(item, "image") for item in sources]
+        attachments += [await _uploaded(item, "mask") for item in masks]
+        body = {
+            key: value for key, value in form.items() if not isinstance(value, UploadFile)
+        }
+    body["fallback"] = _form_fallback(body.get("fallback"))
+    return await _pictures(
+        body, http_request, Task.IMAGE_TO_IMAGE, "v1/images/edits", attachments
+    )
+
+
+async def _uploaded(item: Any, field: str) -> Attachment:
+    data = await item.read() if isinstance(item, UploadFile) else b""
+    mime = picture_mime(data)
+    if mime is None:
+        raise _bad(f"`{field}` must be a PNG, JPEG, WebP or GIF file", field)
+    return Attachment(
+        kind="image", mime=mime, data=data, role="mask" if field == "mask" else None
+    )
+
+
 # --- the answer, as it is written -----------------------------------------------
 
 
@@ -654,6 +823,7 @@ async def not_served(rest: str) -> None:
     framework's own 404."""
     raise NotFound(
         f"/v1/{rest} is not served by this router; it answers "
-        "GET /v1/models, POST /v1/chat/completions and POST /v1/embeddings",
+        "GET /v1/models, POST /v1/chat/completions, POST /v1/embeddings, "
+        "POST /v1/images/generations and POST /v1/images/edits",
         hint={"kind": "not_served", "see": "/llms.txt"},
     )

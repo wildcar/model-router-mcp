@@ -1967,7 +1967,7 @@ async def _invite_line(project_id: str) -> dict[str, Any] | None:
 
 async def _openai_names(project: ProjectRecord) -> dict[str, list[str]]:
     # Imported here: `openai_api` is built on this module.
-    from router_mcp.web.openai_api import CHAT_TASKS, listed, served_models
+    from router_mcp.web.openai_api import CHAT_TASKS, IMAGE_TASKS, listed, served_models
 
     caller = Caller(
         project_id=project.id, name=project.name, all_models=project.all_models,
@@ -1980,6 +1980,9 @@ async def _openai_names(project: ProjectRecord) -> dict[str, list[str]]:
         ],
         "openai_embedding_models": [
             name for name, m in names.items() if Task.TEXT_TO_EMBEDDINGS in m.tasks
+        ],
+        "openai_image_models": [
+            name for name, m in names.items() if any(t in m.tasks for t in IMAGE_TASKS)
         ],
     }
 

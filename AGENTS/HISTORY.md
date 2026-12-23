@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-23 · картинки на /v1: generations и edits
+- What: `POST /v1/images/generations` и `/v1/images/edits` поверх задач `text-to-image` и `image-to-image`; `response_format` отдаёт сам роутер (в ответе или подписанной ссылкой); тип картинки читается по байтам; `openai-compat` передаёт остальные параметры картинок OpenAI.
+- Why: владелец вернулся к отложенному; клиентам OpenAI не хватало входа.
+- Files: router_mcp/{web/openai_api.py,web/api.py,adapters/openai_compat.py,domain/pictures.py}, router_mcp/web/static/js/pages/projects.js, tests/test_openai_images.py, docs/adr/0013-openai-shaped-door.md
+- Next: выкладка, проверка `gpt-image-2` и картинки BotHub; затем волна G.
+
 ## 2026-12-23 · эмбеддинги BotHub проверены на живом роутере
 - What: три модели ответили, списание в caps сошлось с ценами сайта; `voyage` добавлен в распознавание по имени.
 - Why: владелец обновил установку и прислал список эмбеддингов с сайта BotHub; vLLM пока не трогать.

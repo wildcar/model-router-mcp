@@ -44,6 +44,7 @@ from router_mcp.domain.errors import (
     StreamInterrupted,
 )
 from router_mcp.domain.messages import Attachment, RouterRequest, RouterResponse, Usage
+from router_mcp.domain.pictures import picture_mime
 from router_mcp.domain.task import Task
 from router_mcp.registry.models import RegistryModel
 
@@ -188,9 +189,17 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         "response_format", "tools", "tool_choice", "parallel_tool_calls",
         "functions", "function_call", "reasoning_effort",
     )
+    # `response_format` is not here: OpenAI's own image models reject it, and
+    # the entry point serves it from the stored picture.
+    _IMAGE_PASSTHROUGH = (
+        "background", "moderation", "output_format", "output_compression",
+        "style", "input_fidelity",
+    )
     PASSTHROUGH_PARAMS = {
         Task.TEXT_TO_TEXT: _CHAT_PASSTHROUGH,
         Task.IMAGE_TO_TEXT: _CHAT_PASSTHROUGH,
+        Task.TEXT_TO_IMAGE: _IMAGE_PASSTHROUGH,
+        Task.IMAGE_TO_IMAGE: _IMAGE_PASSTHROUGH,
     }
     OPENAI_MESSAGES = True
 
@@ -698,7 +707,8 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         fields["model"] = model.model_id
         if request.text:
             fields["prompt"] = request.text
-        for key in merge_params(self.SUPPORTED_PARAMS[request.task], model):
+        known = self.SUPPORTED_PARAMS[request.task] + self.PASSTHROUGH_PARAMS[request.task]
+        for key in merge_params(known, model):
             if key in request.params:
                 fields[key] = request.params[key]
 
@@ -714,9 +724,10 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             mime = str(item.get("media_type") or "image/png")
             b64 = item.get("b64_json")
             if isinstance(b64, str) and b64.strip():
-                attachments.append(
-                    Attachment(kind="image", mime=mime, data=base64.b64decode(b64))
-                )
+                content = base64.b64decode(b64)
+                attachments.append(Attachment(
+                    kind="image", mime=picture_mime(content) or mime, data=content,
+                ))
             elif isinstance(item.get("url"), str) and item["url"].strip():
                 attachments.append(Attachment(kind="image", mime=mime, url=item["url"]))
         if not attachments:
@@ -728,8 +739,11 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
 
         raw_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         usage = Usage(
-            prompt_tokens=raw_usage.get("prompt_tokens"),
-            completion_tokens=raw_usage.get("completion_tokens"),
+            # OpenAI's images API has its own names for the two counts.
+            prompt_tokens=raw_usage.get("prompt_tokens", raw_usage.get("input_tokens")),
+            completion_tokens=raw_usage.get(
+                "completion_tokens", raw_usage.get("output_tokens")
+            ),
             total_tokens=raw_usage.get("total_tokens"),
             images=len(attachments),
             raw=raw_usage,
@@ -752,12 +766,16 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
     ) -> dict[str, Any]:
         """POST /images/edits, which is a form with files and not a JSON body."""
         files: list[tuple[str, tuple[str, bytes, str]]] = []
-        for index, att in enumerate(a for a in request.attachments if a.kind == "image"):
+        pictures = [a for a in request.attachments if a.kind == "image"]
+        sources = sum(a.role != "mask" for a in pictures)
+        for index, att in enumerate(pictures):
             content = self._bytes_of(att)
             name = "mask" if att.role == "mask" else "image"
             extension = (att.mime.split("/")[-1] or "png").replace("jpeg", "jpg")
-            files.append((name, (f"{name}{index}.{extension}", content, att.mime)))
-        if not any(name == "image" for name, _ in files):
+            # Several pictures are an array, and OpenAI spells its name so.
+            field = "image[]" if name == "image" and sources > 1 else name
+            files.append((field, (f"{name}{index}.{extension}", content, att.mime)))
+        if not sources:
             raise BadRequest("image-to-image needs an input image")
         form = {
             key: value if isinstance(value, str) else json.dumps(value)

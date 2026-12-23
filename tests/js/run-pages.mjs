@@ -108,6 +108,7 @@ const projectCard = {
     attempted_at: '2026-12-02T06:05:00+00:00', sent_at: null, error: 'SMTPException: no' } },
   openai_models: ['deepseek-chat'],
   openai_embedding_models: ['bge-m3'],
+  openai_image_models: ['gpt-image-2'],
   tokens: [
     { id: 1, project_id: 'posinus', prefix: 'mrp_Ab12Cd', label: 'первый',
       created_at: '2026-11-26T10:05:00+00:00', last_used_at: '2026-11-26T12:00:00+00:00',

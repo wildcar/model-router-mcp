@@ -189,9 +189,9 @@ curl -s $ROUTER/v1/chat/completions \
 
 Работают `GET /v1/models` и `POST /v1/chat/completions`: поток (`stream`),
 вызов функций (`tools`, `tool_choice`), ответ в JSON (`response_format`),
-картинки в сообщениях, обычные параметры генерации. Генерация
-картинок, речь и Responses API по этому адресу не обслуживаются и отвечают
-404. Для картинок и речи используйте REST или MCP.
+картинки в сообщениях, обычные параметры генерации. Речь и
+Responses API по этому адресу не обслуживаются и отвечают 404. Для речи
+используйте REST или MCP.
 
 Для поиска по документам есть `POST /v1/embeddings`, он превращает тексты в
 векторы:
@@ -211,6 +211,28 @@ vectors = [item.embedding for item in answer.data]
   поменьше, по 50–100: пока он считает большую, остальные запросы ждут.
 - В LangChain у `OpenAIEmbeddings` укажите `check_embedding_ctx_length=False`.
   Иначе вместо текста уйдут номера токенов OpenAI, а другая модель их не поймёт.
+
+Картинки рисует `POST /v1/images/generations`, готовую меняет
+`POST /v1/images/edits`:
+
+```python
+import base64
+
+answer = client.images.generate(
+    model="gpt-image-2",                    # модель с задачей text-to-image
+    prompt="Схема склада, вид сверху",
+    size="1024x1024",
+)
+open("sklad.png", "wb").write(base64.b64decode(answer.data[0].b64_json))
+```
+
+- Картинка приходит в самом ответе. С `response_format="url"` вместо неё будет
+  ссылка, она живёт несколько минут. Если поставщик хранит картинку у себя,
+  придёт его ссылка в поле `url`.
+- Для правки нужна модель с задачей `image-to-image`:
+  `client.images.edit(model=..., image=open("a.png", "rb"), prompt=...)`.
+- Какие параметры модель не поняла, видно в `x_router.ignored_params`.
+- Рисование занимает до нескольких минут, поставьте клиенту запас по времени.
 
 ### Клиент MCP
 
