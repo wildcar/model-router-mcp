@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-23 · списание BotHub за картинки учитывается
+- What: `openai-compat` просит `bothub.include_usage` и для картинок, caps идут в стоимость и в лимит; `gpt-image-2` и `gpt-image-1-mini` проверены живьём через `/v1/images`.
+- Why: без цены в реестре картинка BotHub проходила мимо лимита проекта.
+- Files: router_mcp/adapters/openai_compat.py, router_mcp/routing/router.py, tests/test_caps_debit.py, AGENTS/{SPEC,STATE}.md
+- Next: волна G, нужна доля аренды от владельца.
+
 ## 2026-12-23 · картинки на /v1: generations и edits
 - What: `POST /v1/images/generations` и `/v1/images/edits` поверх задач `text-to-image` и `image-to-image`; `response_format` отдаёт сам роутер (в ответе или подписанной ссылкой); тип картинки читается по байтам; `openai-compat` передаёт остальные параметры картинок OpenAI.
 - Why: владелец вернулся к отложенному; клиентам OpenAI не хватало входа.

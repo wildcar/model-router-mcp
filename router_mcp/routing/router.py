@@ -1295,7 +1295,9 @@ class ModelRouter:
     ) -> dict[str, Any]:
         if model is None:
             return {"value": None, "source": "unpriced", "assumption": None}
-        if names_debit and not model.price_is_verified and request.modality is Modality.CHAT:
+        if names_debit and not model.price_is_verified and request.modality in (
+            Modality.CHAT, Modality.IMAGE,
+        ):
             return {
                 "value": None,
                 "source": "provider",

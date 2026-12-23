@@ -387,6 +387,10 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             # Last, over anything a caller or the row's defaults said: a
             # project must not be able to put itself ahead of the owner.
             payload["priority"] = self.priority
+        self._ask_for_debit(payload)
+
+    def _ask_for_debit(self, payload: dict[str, Any]) -> None:
+        """BotHub names what it charged only when asked, in a form as in JSON."""
         if self._caps_price is not None:
             own = payload.get("bothub")
             payload["bothub"] = {**(own if isinstance(own, dict) else {}), "include_usage": True}
@@ -711,6 +715,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         for key in merge_params(known, model):
             if key in request.params:
                 fields[key] = request.params[key]
+        self._ask_for_debit(fields)
 
         if request.task is Task.IMAGE_TO_IMAGE:
             data = await self._post_edit(request, fields)
@@ -756,7 +761,11 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             model_id=model.model_id,
             usage=usage,
             attachments=attachments,
-            raw_meta={"provider_request_id": data.get("id"), "provider_cost_usd": reported},
+            raw_meta={
+                "provider_request_id": data.get("id"),
+                "provider_cost_usd": reported,
+                **self._debit(raw_usage),
+            },
             cost_override_usd=override,
             cost_is_estimate=estimate,
         )

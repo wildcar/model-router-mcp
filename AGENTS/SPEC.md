@@ -835,12 +835,13 @@ connection. Human-only: no catalog sync writes it.
 
 **The debit named in the answer.** `service_providers.caps_price` is what a
 million of the gateway's own units (BotHub's caps) costs, in the connection's
-currency; NULL = off. With it set every chat request of the connection,
-streamed or not, asks for the debit (`"bothub": {"include_usage": true}`), and
+currency; NULL = off. With it set every chat, embeddings and image
+request of the connection, streamed or not, asks for the debit (`"bothub": {"include_usage": true}`), and
 an answer that carries `usage.bothub.caps` is booked as `caps × caps_price /
 1e6`, `cost_source = 'provider'`, ahead of everything in the table below: a
 sum that was charged outranks any price or factor kept by hand. An answer
-without caps falls through to the table. Images are not asked for it. The
+without caps falls through to the table. An image
+edit is a form and carries the field as JSON text. The
 units are whole numbers rounded up, so a run is overstated by less than one.
 A connection without `caps_price` is never sent the extra field.
 

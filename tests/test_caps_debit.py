@@ -18,7 +18,7 @@ from router_mcp.blobs.store import BlobStore
 from router_mcp.domain import stream
 from router_mcp.domain.caller import Caller, reset_caller, set_caller
 from router_mcp.domain.errors import LimitExceeded, ProviderError
-from router_mcp.domain.messages import RouterRequest
+from router_mcp.domain.messages import Attachment, RouterRequest
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.registry.models import RegistryModel
@@ -116,6 +116,35 @@ async def test_the_debit_outranks_a_factor_and_a_price(tmp_path, model_id):
     assert row["provider_cost_usd"] == 0.00165795
     assert row["pricing_mode"] == "provider_factor"
     assert row["cost_rub"] == pytest.approx(894 * 216 / 1e6)
+    await db.close()
+
+
+@pytest.mark.parametrize("task", [Task.TEXT_TO_IMAGE, Task.IMAGE_TO_IMAGE])
+@pytest.mark.parametrize("caps_price", [216.0, None])
+async def test_a_picture_is_booked_from_caps_drawn_or_edited(tmp_path, task, caps_price):
+    """Measured on BotHub 2026-12-23: gpt-image-1-mini, low, 2105 caps."""
+    sent: list[bytes] = []
+
+    def gateway(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        usage: dict = {"input_tokens": 26, "output_tokens": 272, "total_tokens": 298}
+        if b"include_usage" in request.content:
+            usage["bothub"] = {"caps": 2105}
+        return httpx.Response(200, json={"data": [{"b64_json": "iVBORw0KGgo="}], "usage": usage})
+
+    db, router = await _installed(tmp_path, gateway, caps_price=caps_price)
+    await db.update_registry_model("gw", "bare", {"tasks": task.value, "modality": "image"})
+    result = await router.dispatch(RouterRequest(
+        task, "u", text="a cactus", model_id="bare",
+        attachments=[Attachment(kind="image", mime="image/png", data=b"\x89PNG\r\n\x1a\n")]
+        if task is Task.IMAGE_TO_IMAGE else [],
+    ))
+    if caps_price is None:
+        assert b"bothub" not in sent[0] and result.cost.cost_source == "unpriced"
+    else:
+        assert b"bothub" in sent[0] and b"priority" not in sent[0]
+        assert result.cost.cost_source == "provider"
+        assert result.cost.cost_rub == pytest.approx(2105 * 216 / 1e6)
     await db.close()
 
 
