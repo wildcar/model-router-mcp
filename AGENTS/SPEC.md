@@ -842,7 +842,7 @@ the API `perimeter_only` is the older name: true is `internal`, false is
 | `DELETE /registry/providers/{id}` | an `openai-compat` row with its registry rows and grants; the log keeps its rows |
 | `POST /projects`, `PATCH /projects/{id}` | accept `perimeter` |
 | `GET /projects/{id}` | also `outside_providers`, the providers beyond the project's perimeter, so the card marks granted models it cannot reach |
-| `PATCH /registry/models/{provider}/{model}` | accepts `default_params` (`{}` clears) |
+| `PATCH /registry/models/{provider}/{model}` | accepts `default_params` (`{}` clears) and `context_length` (tokens, the answer included; 0 clears). The number a catalog reports wins at the next sync; Ollama reports none |
 
 Console: «Подключения» has the «Периметр» column and the «Новое подключение»
 form (it names the key's variable as the id is typed); «Проекты» has the

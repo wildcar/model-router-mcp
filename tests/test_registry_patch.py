@@ -163,6 +163,13 @@ def test_api_patch_round_trip(client):
     assert patched["context_length"] == 64000
     assert patched["revision"] >= 1
 
+    # The server's own window, for a catalog that does not name it.
+    url = "/api/v1/registry/models/openrouter/demo/patchable"
+    narrowed = client.patch(url, json={"context_length": 32768}).json()
+    assert narrowed["context_length"] == 32768
+    assert narrowed["prompt_price"] == pytest.approx(2.5e-6)
+    assert client.patch(url, json={"context_length": -1}).status_code == 400
+
     stale = client.patch(
         "/api/v1/registry/models/openrouter/demo/patchable",
         json={"prompt_price": 3.0, "revision": 0},

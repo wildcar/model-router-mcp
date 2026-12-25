@@ -1662,6 +1662,9 @@ class ModelPatch(BaseModel):
     # "label": "пиковый тариф"}`, times in UTC. The prices above are then the
     # base (off-peak) rate. `{}` clears it back to a flat round-the-clock rate.
     price_schedule: dict[str, Any] | None = None
+    # Tokens that fit, the answer included; 0 clears. For a server whose catalog
+    # does not say (Ollama): what a catalog does say wins at the next sync.
+    context_length: int | None = None
     # Optimistic locking: the revision the operator's copy of the row carried.
     revision: int | None = None
     # Drop the local price and take the catalog's again on the next sync.
@@ -1753,6 +1756,11 @@ async def api_patch_model(
             )
         elif body.price_source_kind is not None:
             fields["price_source_kind"] = body.price_source_kind
+
+    if body.context_length is not None:
+        if not 0 <= body.context_length <= 100_000_000:
+            raise BadRequest("Контекст: целое число токенов, ноль или пустое поле очищает")
+        fields["context_length"] = body.context_length
 
     if body.input_map is not None:
         # Outside the price branch: which property the garment lands on has

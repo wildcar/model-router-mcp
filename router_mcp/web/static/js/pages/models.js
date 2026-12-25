@@ -532,6 +532,26 @@ function descriptionField(model) {
   return box;
 }
 
+// How much fits. A local server is started with a window of its own, smaller than
+// the one in the model's description, and its catalog does not name it.
+function contextField(model) {
+  const box = el('div', undefined, { className: 'input-map' });
+  box.appendChild(el('h3', 'Контекст'));
+  box.appendChild(el('p',
+    'Сколько токенов помещается в запрос вместе с рассуждением и ответом. Укажите то, с чем '
+    + 'запущен сервер: в описании модели число бывает больше. Проекты видят его в своём '
+    + 'списке моделей. Если сервер сам сообщает размер, синхронизация вернёт его значение.',
+    { className: 'hint' }));
+  const wrap = el('label', undefined, { className: 'price-field' });
+  const input = el('input', undefined, { id: 'edit-context', type: 'number' });
+  input.min = '0';
+  input.step = '1';
+  input.value = model.context_length || '';
+  wrap.appendChild(input);
+  box.appendChild(wrap);
+  return box;
+}
+
 // Peak hours. DeepSeek charges twice its base rate between 01:00 and 04:00 UTC
 // and again between 06:00 and 10:00, and the prices above are then the off-peak
 // figure — which is not what the row costs right now, and the card has to say so
@@ -676,6 +696,7 @@ function select(model) {
   const connection = (caps?.providers || []).find((p) => p.id === model.service_provider);
   if (connection?.adapter === 'openai-compat') card.appendChild(defaultParamsField(model));
   if (connection?.adapter === 'openai-compat') card.appendChild(costFactorField(model, connection));
+  if (connection?.adapter === 'openai-compat') card.appendChild(contextField(model));
   card.appendChild(descriptionField(model));
 
   const origin = caps.labels.price_source_kinds[model.price_source_kind];
@@ -868,6 +889,7 @@ async function save(model) {
   const factor = readCostFactor();
   const schedule = readPriceSchedule(model);
   const descriptionBox = $('edit-description');
+  const contextBox = $('edit-context');
   if (!confirmJump('Промпт', model.prompt_price * 1e6, prompt)) return;
   if (!confirmJump('Ответ', model.completion_price * 1e6, completion)) return;
   const updated = await api(
@@ -889,6 +911,8 @@ async function save(model) {
       ...(defaults === null ? {} : { default_params: defaults }),
       // Only when drawn; an emptied field sends null, which clears the factor.
       ...(factor === undefined ? {} : { cost_factor: factor }),
+      // Only when drawn; an empty field clears it.
+      ...(contextBox ? { context_length: Number(contextBox.value) || 0 } : {}),
       // Only when the field was drawn; an empty field clears the text.
       ...(descriptionBox ? { description: descriptionBox.value.trim() } : {}),
       // Same rule as the roles: only when the operator could see the field, and
