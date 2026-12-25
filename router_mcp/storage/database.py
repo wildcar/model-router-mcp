@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +29,7 @@ from router_mcp.domain.perimeter import FOREIGN, INTERNAL, beyond, provider_peri
 from router_mcp.domain.caller import CONSOLE_PROJECT_ID
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
-from router_mcp.registry.models import PriceSchedule, RegistryModel
+from router_mcp.registry.models import PriceSchedule, RegistryModel, split_address
 from router_mcp.storage.invites import INVITES_SCHEMA, InviteTables
 from router_mcp.storage.projects import PROJECTS_SCHEMA, ProjectTables
 from router_mcp.storage.rent import RENT_SCHEMA, RentTables
@@ -287,6 +288,7 @@ def _model_to_row(m: RegistryModel) -> dict[str, Any]:
         "replaced_by": m.replaced_by,
         "retired_by": m.retired_by,
         "catalog_rank": m.catalog_rank,
+        "upstream_id": m.upstream_id,
         "price_source": m.price_source,
         "price_source_kind": m.price_source_kind,
         "price_checked_at": m.price_checked_at,
@@ -347,6 +349,7 @@ def _row_to_model(row: aiosqlite.Row) -> RegistryModel:
         replaced_by=row["replaced_by"],
         retired_by=_col(row, "retired_by"),
         catalog_rank=_col(row, "catalog_rank"),
+        upstream_id=_col(row, "upstream_id"),
         price_source=row["price_source"],
         price_source_kind=row["price_source_kind"] or "estimate",
         price_checked_at=row["price_checked_at"],
@@ -569,6 +572,8 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
                     -- multiplied, and by how much (DeepSeek's peak hours).
                     -- Empty means the row costs the same round the clock.
                     price_schedule TEXT NOT NULL DEFAULT '',
+                    -- The provider's own name of the model, where model_id is shorter.
+                    upstream_id TEXT,
                     -- What the model can and cannot do, for humans and for the
                     -- applications choosing among models. Human-written.
                     description TEXT NOT NULL DEFAULT '',
@@ -779,6 +784,9 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
             "retired_by": "TEXT",
             # ADR-0014: null until the next sync of a catalog that has an order.
             "catalog_rank": "INTEGER",
+            # The provider's own name of the model, where ours is shorter.
+            # Existing rows are renamed below (`_shorten_addresses`).
+            "upstream_id": "TEXT",
         },
         # Wave G of ADR-0011. The table was created empty by every earlier build.
         "subscriptions": {
@@ -909,6 +917,8 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
                                 )
                                 """
                             )
+                        elif table == "registry_models" and name == "upstream_id":
+                            await self._shorten_addresses(conn)
                         elif table == "request_logs" and name == "project_id":
                             # The console marks its calls with the `ui` channel,
                             # and the console is one project.
@@ -925,6 +935,42 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
                                     (task, group),
                                 )
             await conn.commit()
+
+    @staticmethod
+    async def _shorten_addresses(conn: aiosqlite.Connection) -> None:
+        """Rename rows stored under a provider's full address (`split_address`).
+
+        In place, with the grants and the log, so a typed price, a grant and
+        the history stay with the model. Left to the next sync, the old row
+        would be retired and a new one would start without any of them.
+        """
+        async with conn.execute(
+            "SELECT id, service_provider_id, model_id, display_name FROM registry_models"
+        ) as cur:
+            rows = await cur.fetchall()
+        # Counted by the short name: one taken twice is left whole.
+        held = Counter((r["service_provider_id"], split_address(r["model_id"])[0]) for r in rows)
+        for row in rows:
+            provider, full = row["service_provider_id"], row["model_id"]
+            short, address = split_address(full)
+            if address is None or held[(provider, short)] > 1:
+                continue
+            await conn.execute(
+                "UPDATE registry_models SET model_id = ?, upstream_id = ?, display_name = ?, "
+                "revision = revision + 1 WHERE id = ?",
+                (short, address, split_address(row["display_name"])[0], row["id"]),
+            )
+            for table, column in (
+                ("registry_models", "replaced_by"),
+                ("project_models", "model_id"),
+                ("request_logs", "model_id"),
+                ("request_logs", "requested_model_id"),
+            ):
+                await conn.execute(
+                    f"UPDATE {table} SET {column} = ? "
+                    f"WHERE service_provider_id = ? AND {column} = ?",
+                    (short, provider, full),
+                )
 
     # --- helpers --------------------------------------------------------
     async def _fetchall(self, query: str, params: tuple = ()) -> list[aiosqlite.Row]:
@@ -1313,10 +1359,15 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
     async def get_registry_model(
         self, service_provider_id: str, model_id: str
     ) -> RegistryModel | None:
-        """One row by its pair — the way a model is actually addressed."""
+        """One row by its pair — the way a model is actually addressed.
+
+        The provider's own name of the model finds the row too, here and in the
+        two lookups below: a program may hold it from before it was shortened.
+        """
         row = await self._fetchone(
-            "SELECT * FROM registry_models WHERE service_provider_id = ? AND model_id = ?",
-            (service_provider_id, model_id),
+            "SELECT * FROM registry_models WHERE service_provider_id = ? "
+            "AND ? IN (model_id, upstream_id) ORDER BY model_id = ? DESC LIMIT 1",
+            (service_provider_id, model_id, model_id),
         )
         return _row_to_model(row) if row is not None else None
 
@@ -1408,7 +1459,7 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
         """
         active_clause = "AND is_active = 1" if active_only else ""
         row = await self._fetchone(
-            f"SELECT * FROM registry_models WHERE model_id = ? {active_clause} "
+            f"SELECT * FROM registry_models WHERE ? IN (model_id, upstream_id) {active_clause} "
             "ORDER BY is_active DESC, service_provider_id LIMIT 1",
             (model_id,),
         )
@@ -1422,7 +1473,7 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
         inside one rather than a refusal for the outside one (ADR-0011).
         """
         rows = await self._fetchall(
-            "SELECT * FROM registry_models WHERE model_id = ? "
+            "SELECT * FROM registry_models WHERE ? IN (model_id, upstream_id) "
             "ORDER BY is_active DESC, service_provider_id",
             (model_id,),
         )

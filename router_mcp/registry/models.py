@@ -28,6 +28,21 @@ CHEAP_THRESHOLD_PER_1K = 0.001
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
+# Yandex AI Studio names a model by an address with the account's folder in it:
+# `gpt://<folder>/yandexgpt/latest`. A folder id is twenty characters.
+_FOLDER_ADDRESS = re.compile(r"[a-z]+://[a-z0-9]{20}/(\S+)")
+
+
+def split_address(model_id: str) -> tuple[str, str | None]:
+    """A provider's model name → (the id shown, the address to send or None).
+
+    The folder is the owner's account, the same in every id and of no use to
+    whoever picks a model. Any other name is its own id and has no address.
+    """
+    match = _FOLDER_ADDRESS.fullmatch(model_id)
+    return (match.group(1), model_id) if match else (model_id, None)
+
+
 def _minutes(text: str) -> int:
     match = _HHMM.fullmatch(str(text).strip())
     if match is None:
@@ -204,6 +219,9 @@ class RegistryModel:
     # offers. Comparable only within one provider. None: it publishes no order
     # (ADR-0014).
     catalog_rank: int | None = None
+    # What the provider itself calls the model, where that is not `model_id`
+    # (`split_address`). Only the adapter needs it; read it as `wire_id`.
+    upstream_id: str | None = None
     # Price provenance: where the number came from and when it was last checked.
     # "api"   — read from the provider's own catalog, trustworthy;
     # "page"  — copied from the vendor's price page (URL in price_source);
@@ -280,6 +298,11 @@ class RegistryModel:
     # "not filled in". A catalog that publishes prices, or an administrator, can
     # say a model costs nothing; a guess cannot.
     _CONFIRMED_PROVENANCE = ("api", "page", "manual")
+
+    @property
+    def wire_id(self) -> str:
+        """The name to put into a request to the provider."""
+        return self.upstream_id or self.model_id
 
     def __post_init__(self) -> None:
         """Fill whichever axis the caller did not give.

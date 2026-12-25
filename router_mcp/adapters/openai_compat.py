@@ -20,6 +20,7 @@ import logging
 import math
 import re
 import struct
+from collections import Counter
 from typing import Any, Callable
 
 import httpx
@@ -47,7 +48,7 @@ from router_mcp.domain.errors import (
 from router_mcp.domain.messages import Attachment, RouterRequest, RouterResponse, Usage
 from router_mcp.domain.pictures import picture_mime
 from router_mcp.domain.task import Task
-from router_mcp.registry.models import RegistryModel
+from router_mcp.registry.models import RegistryModel, split_address
 
 logger = logging.getLogger(__name__)
 
@@ -293,7 +294,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             return await self._embed(request, model)
         # The row's defaults first, so anything the caller sent lands on top.
         payload: dict[str, Any] = dict(model.default_params)
-        payload["model"] = model.model_id
+        payload["model"] = model.wire_id
         payload["messages"] = self._build_messages(request)
         declared = self.SUPPORTED_PARAMS[request.task] + self.PASSTHROUGH_PARAMS[request.task]
         for key in merge_params(declared, model):
@@ -403,7 +404,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         for key in merge_params(self.SUPPORTED_PARAMS[request.task], model):
             if key in request.params:
                 payload[key] = request.params[key]
-        payload["model"] = model.model_id
+        payload["model"] = model.wire_id
         payload["input"] = request.inputs if request.inputs else request.text
         # Numbers, whatever the caller wants to read: not every server knows
         # `base64`, and the entry point packs the vectors itself.
@@ -709,7 +710,7 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         self, request: RouterRequest, model: RegistryModel
     ) -> RouterResponse:
         fields: dict[str, Any] = dict(model.default_params)
-        fields["model"] = model.model_id
+        fields["model"] = model.wire_id
         if request.text:
             fields["prompt"] = request.text
         known = self.SUPPORTED_PARAMS[request.task] + self.PASSTHROUGH_PARAMS[request.task]
@@ -815,7 +816,14 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         raw = payload.get("data")
         if not isinstance(raw, list):
             return None
-        return [m for m in (self._catalog_row(item) for item in raw) if m is not None]
+        rows = [m for m in (self._catalog_row(item) for item in raw) if m is not None]
+        # Two addresses may differ in the hidden part alone (`gpt://` and
+        # `emb://`); an id must mean one model, so those keep the whole name.
+        held = Counter(m.model_id for m in rows)
+        for row in rows:
+            if row.upstream_id and held[row.model_id] > 1:
+                row.model_id, row.upstream_id = row.upstream_id, None
+        return rows
 
     def _catalog_row(self, raw: Any) -> RegistryModel | None:
         if not isinstance(raw, dict):
@@ -823,11 +831,14 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         model_id = str(raw.get("id") or "").strip()
         if not model_id:
             return None
+        model_id, upstream_id = split_address(model_id)
         vendor = str(raw.get("owned_by") or "").strip()
         if not vendor or vendor in ("system", "library", "vllm", "user", "organization-owner"):
             # `owned_by` is filler on most servers; an id such as
             # `openai/gpt-4.1-mini` names its vendor itself.
-            vendor = model_id.split("/", 1)[0] if "/" in model_id else self.name
+            # What is left of an address starts with the model, not the vendor.
+            named = "/" in model_id and upstream_id is None
+            vendor = model_id.split("/", 1)[0] if named else self.name
         tasks = self._tasks_of(raw)
         context = raw.get("context_length") or raw.get("max_model_len") or 0
         try:
@@ -838,7 +849,8 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
             service_provider_id=self.name,
             model_provider=vendor,
             model_id=model_id,
-            display_name=str(raw.get("name") or model_id),
+            upstream_id=upstream_id,
+            display_name=split_address(str(raw.get("name") or model_id))[0],
             tasks=tasks,
             context_length=context,
             source="catalog",

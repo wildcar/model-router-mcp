@@ -1454,6 +1454,23 @@ vector is of no use in a model's context.
   (`tasks_by_hand: true`) survive every sync; `tasks: []` gives them back to
   the catalog, whose set returns with the next sync.
 
+### Short names of Yandex AI Studio models (58)
+
+Yandex AI Studio names a model by an address with the account's folder in it:
+`gpt://<folder>/yandexgpt/latest`, `emb://<folder>/…`. The registry holds the
+part after the folder (`yandexgpt/latest`) as `model_id`, and that is the name
+in the console, the log, grants, `/v1` and MCP. The whole address is kept in
+`registry_models.upstream_id` and is what the `openai-compat` adapter sends.
+
+- An address is `scheme://<20 characters of a folder id>/<rest>`; any other id
+  is left as it is.
+- A request that names the full address is still answered, by the same row.
+- Two addresses of one connection that differ in the hidden part alone keep
+  their full names: an id must mean one model.
+- Rows stored before are renamed once, at the first start, with their prices,
+  grants and log rows. The snapshot of a logged request keeps what was sent.
+- A model added by hand under its full address is stored the same way.
+
 ### Pictures on /v1 (56)
 
 `POST /v1/images/generations` (JSON) runs `text-to-image`,

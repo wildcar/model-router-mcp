@@ -557,6 +557,7 @@ class RegistryService:
             capabilities=fresh.capabilities or old.capabilities,
             context_length=fresh.context_length or old.context_length,
             catalog_rank=fresh.catalog_rank,
+            upstream_id=fresh.upstream_id,
             model_provider=fresh.model_provider or old.model_provider,
             source="catalog" if old.source in ("catalog", "seed") else old.source,
             is_active=True,

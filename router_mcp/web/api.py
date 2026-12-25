@@ -45,7 +45,7 @@ from router_mcp.mcp_server.serialize import model_to_dict
 from router_mcp.projects.limits import current_period
 from router_mcp.providers import QUEUE_FIELDS
 from router_mcp.providers import cost_factor as clean_cost_factor
-from router_mcp.registry.models import PriceSchedule, RegistryModel
+from router_mcp.registry.models import PriceSchedule, RegistryModel, split_address
 from router_mcp.registry.service import RETIRED_BY_OPERATOR
 from router_mcp.storage.database import ROW_ADAPTER
 from router_mcp.storage.projects import ProjectRecord
@@ -1857,11 +1857,13 @@ async def api_add_manual_model(body: ManualModelBody) -> dict[str, Any]:
     except ValueError as exc:
         raise BadRequest(str(exc)) from exc
     tier = body.tier or RegistryModel.compute_tier(body.prompt_price, body.completion_price)
+    model_id, upstream_id = split_address(body.model_id)
     model = RegistryModel(
         service_provider_id=body.service_provider_id,
         model_provider=body.model_provider or body.service_provider_id,
-        model_id=body.model_id,
-        display_name=body.display_name or body.model_id,
+        model_id=model_id,
+        upstream_id=upstream_id,
+        display_name=body.display_name or model_id,
         modalities=modalities,
         tasks=tasks,
         capabilities=tuple(body.capabilities),
@@ -1884,14 +1886,14 @@ async def api_add_manual_model(body: ManualModelBody) -> dict[str, Any]:
         # Named on purpose (the form's own default is text): the next sync would
         # otherwise put back what the catalog guesses from the id.
         marked = await core.db.update_registry_model(
-            body.service_provider_id, body.model_id, {"tasks_by_hand": 1}
+            body.service_provider_id, model_id, {"tasks_by_hand": 1}
         )
         model = marked or model
     if body.description:
         # The upsert leaves the human-only columns alone (a sync must not erase
         # them), so the text a human typed just now is written separately.
         stored = await core.db.update_registry_model(
-            body.service_provider_id, body.model_id, {"description": body.description}
+            body.service_provider_id, model_id, {"description": body.description}
         )
         if stored is not None:
             return model_to_dict(stored)

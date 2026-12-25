@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-25 · короткие имена моделей Yandex AI Studio
+- What: `gpt://<каталог>/` и `emb://<каталог>/` убраны из имён моделей; полный адрес хранится в `upstream_id` и подставляется при отправке, старые строки переименует миграция.
+- Why: владелец попросил скрыть; идентификатор каталога одинаков у всех моделей и виден проектам.
+- Files: router_mcp/{registry/models.py,registry/service.py,adapters/openai_compat.py,storage/database.py,web/api.py,web/openai_api.py}, tests/test_short_model_ids.py, AGENTS/SPEC.md (58)
+- Next: обновить вторую установку и отправить запрос одной модели `yandex-ai`.
+
 ## 2026-12-23 · три периметра: локальный, внешний национальный, внешний зарубежный
 - What: у подключения и у проекта периметр `internal` | `national` | `foreign`; граница проекта включает всё, что ближе; анкета приглашения спрашивает то же. Старые `external` и `perimeter_only` понимаются.
 - Why: владелец; данным можно выйти из сети и нельзя из страны, а признак был один.

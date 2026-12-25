@@ -198,8 +198,8 @@ async def _pair_of(
     grant = await core.router.grant()
     provider, model_id = name.split("/", 1)
     row = await core.db.get_registry_model(provider, model_id)
-    if row is not None and (grant is None or (provider, model_id) in grant):
-        return model_id, provider
+    if row is not None and (grant is None or (provider, row.model_id) in grant):
+        return row.model_id, provider
     return name, None
 
 
