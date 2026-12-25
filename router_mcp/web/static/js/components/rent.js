@@ -125,8 +125,8 @@ function itemBlock(item) {
   }
   if (item.requests_without_units) {
     block.appendChild(el('div',
-      `Запросов, которые так не измерить: ${item.requests_without_units}. У картинок нет `
-      + 'токенов, на них ничего не приходится. Поделите по времени или по числу запросов.',
+      `Запросов без токенов: ${item.requests_without_units}, на них ничего не приходится. `
+      + 'Поделите по времени или по числу запросов.',
       { className: 'hint warn' }));
   }
 

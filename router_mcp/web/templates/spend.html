@@ -31,6 +31,7 @@
   </div>
   <div id="s-totals" class="totals"></div>
   <div id="s-spark" class="spark"></div>
+  <div class="table-wrap">
   <table id="spend"><thead><tr>
     <th scope="col" id="s-bucket-head">Пользователь</th>
     <th scope="col" class="num">Запросов</th>
@@ -42,16 +43,16 @@
     <th scope="col" class="num">$</th>
     <th scope="col" class="num">подтверждено</th>
   </tr></thead><tbody></tbody></table>
+  </div>
 </section>
 <section class="card">
   <h2>Помесячная оплата</h2>
-  <p class="under">Арендованный сервер и подписка стоят одинаково при любой нагрузке. Поэтому
-    запросы к ним идут без цены, а сумма за месяц делится между проектами по тому, сколько
-    каждый занял. В лимит проекта эта сумма не входит.</p>
+  <p class="hint">Аренда и подписки. Сумма за месяц делится между проектами по их нагрузке,
+    в лимит проекта она не входит.</p>
   <div class="row">
     <label>Месяц (UTC) <select id="r-month"></select></label>
     <span class="spacer"></span>
-    <button id="r-new" class="small">Добавить платёж</button>
+    <button id="r-new" type="button">Добавить платёж</button>
   </div>
   <form id="r-form" hidden>
     <div class="row">
@@ -74,11 +75,11 @@
       <label>Первый месяц <input id="r-first" type="text" placeholder="2026-12" /></label>
       <label>Последний месяц <input id="r-last" type="text" placeholder="ещё платим" /></label>
     </div>
-    <div class="under">Доля роутера меньше 100%, если сервером или подпиской пользуются и помимо
-      роутера. У картинок нет токенов: где их рисуют, делите по времени.</div>
+    <div class="under">Доля меньше 100%, если сервером пользуются и помимо роутера. У картинок нет
+      токенов, для них делите по времени.</div>
     <div class="row">
-      <button id="r-save" type="submit">Сохранить</button>
-      <button id="r-cancel" type="button" class="small">Отмена</button>
+      <button id="r-save" type="submit" class="primary">Сохранить</button>
+      <button id="r-cancel" type="button">Отмена</button>
     </div>
   </form>
   <div id="r-items"></div>

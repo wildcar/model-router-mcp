@@ -6,7 +6,7 @@
    different moment than the table beside them (§11). #}
 <div class="models-layout three">
   <aside class="card facets" id="facets">
-    <label class="grow">Поиск
+    <label>Поиск
       <input id="search" type="search" placeholder="model_id или название">
     </label>
     <div id="facet-groups"></div>
@@ -14,7 +14,7 @@
   </aside>
 
   <section class="card">
-    <div class="row">
+    <div class="row toolbar">
       <span id="count" class="hint"></span>
       <span class="spacer"></span>
       <button id="reload" type="button">Обновить</button>
@@ -24,30 +24,33 @@
        fetched live and stored only for the models somebody adopts, because a
        mirrored market put four hundred unaddressed ids into the pool automatic
        selection picks from (ADR-0008). #}
-    <div class="row">
-      <label>Спросить поставщика
-        <select id="ask-provider"><option value="">— выберите —</option></select>
-      </label>
-      <button id="ask" type="button">Показать доступные модели</button>
-      <button id="prune" type="button">Свернуть до подтверждённых</button>
-    </div>
-    <div id="offer"></div>
-    <p class="hint">Цены в <b>USD за 1&nbsp;000&nbsp;000 токенов</b>.
-      <b>Промпт</b> — входные токены, <b>Ответ</b> — выходные.
-      Щёлкните строку, чтобы открыть карточку.</p>
-    <div class="row" id="bulk-bar" hidden>
+    <details class="fold" id="ask-block">
+      <summary>Каталог поставщика</summary>
+      <div class="row">
+        <label>Поставщик
+          <select id="ask-provider"><option value="">— выберите —</option></select>
+        </label>
+        <button id="ask" type="button">Показать доступные модели</button>
+        <button id="prune" type="button" title="Снять с учёта строки, на которые ни разу не пришёл ответ">Свернуть до подтверждённых</button>
+      </div>
+      <div id="offer"></div>
+    </details>
+    <div class="row toolbar" id="bulk-bar" hidden>
       <span id="bulk-count"></span>
       <button id="bulk-deprecate" type="button">Снять с учёта</button>
       <button id="bulk-restore" type="button" hidden>Вернуть в реестр</button>
       <button id="bulk-clear" type="button">Снять выделение</button>
     </div>
+    <div class="table-wrap">
     <table id="models"><thead><tr>
-      <th scope="col"><input id="select-all" type="checkbox"></th>
-      <th scope="col">Поставщик</th><th scope="col">model_id</th>
-      <th scope="col">Мод.</th><th scope="col">Уровень</th>
-      <th scope="col" class="num">Промпт, $/1M</th><th scope="col" class="num">Ответ, $/1M</th>
+      <th scope="col"><input id="select-all" type="checkbox" aria-label="Выделить все"></th>
+      <th scope="col">Модель</th>
+      <th scope="col">Задачи</th><th scope="col">Уровень</th>
+      <th scope="col" class="num" title="Входные токены, долларов за миллион">Промпт, $/1M</th>
+      <th scope="col" class="num" title="Выходные токены, долларов за миллион">Ответ, $/1M</th>
       <th scope="col">Цена откуда</th><th scope="col">Состояние</th>
     </tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <aside class="card model-card" id="card" hidden></aside>

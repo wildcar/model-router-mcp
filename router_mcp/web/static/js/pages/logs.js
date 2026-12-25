@@ -8,12 +8,13 @@
 // straight on the rows.
 
 import { api, ApiError, query } from '../core/api.js';
-import { el, row, clear, toast } from '../core/dom.js';
+import { closeDialog, el, openDialog, row, clear, toast } from '../core/dom.js';
 import { costCell, count, localTime, money, rub, timeZoneLabel, tokens, duration } from '../core/format.js';
 import { SIDE_LABEL, fullUrl, runImages, thumbUrl } from '../core/media.js';
 import { idempotencyKey, start, watch } from '../core/runs.js';
 import { readParams, writeParams } from '../core/state.js';
 import { inspector } from '../components/inspector.js';
+import { taskIcons } from '../core/tasks.js';
 import { mountLogFilters, toApiParams } from '../components/log-filters.js';
 
 const $ = (id) => document.getElementById(id);
@@ -207,7 +208,7 @@ function logRow(r) {
     { node: modelCell(r) },
     // The task, because the group is ambiguous between two of them: a row that
     // says «Картинка» does not say whether one was drawn or edited.
-    labels?.tasks?.[r.task]?.label || r.task || r.modality,
+    r.task ? { node: taskIcons([r.task]) } : r.modality,
     r.channel || '—',
     statusCell(r.status),
     { text: duration(r.latency_ms), className: 'num' },
@@ -229,7 +230,7 @@ function logRow(r) {
           }));
         }
         return cell;
-      })() },
+      })(), className: 'num' },
     requestCell(r),
   ]);
   tr.addEventListener('click', () => {
@@ -291,22 +292,6 @@ function scheduleLiveRefresh(items) {
 // neighbouring rows under the same filters — the server names them, so «next»
 // with `status=error` set is the next error, not the next row.
 let openId = null;
-
-function showDialog(dialog) {
-  if (typeof dialog.showModal === 'function') {
-    if (!dialog.open) dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');   // the node harness has no dialog element
-  }
-}
-
-function hideDialog(dialog) {
-  if (typeof dialog.close === 'function') {
-    if (dialog.open) dialog.close();
-  } else {
-    dialog.removeAttribute?.('open');
-  }
-}
 
 // The pictures a run carried, request side first, as a strip under the head:
 // «что рисовали» should not need a tab. Each opens full size in its own tab.
@@ -376,12 +361,12 @@ async function openEntry(id) {
         onClick: () => repeatTranscription(run).catch((e) => toast(e.message, true)),
       }));
     }
-    head.appendChild(el('button', 'Закрыть', { onClick: () => hideDialog(dialog) }));
+    head.appendChild(el('button', 'Закрыть', { onClick: () => closeDialog(dialog) }));
     dialog.appendChild(head);
     const strip = thumbStrip(run);
     if (strip) dialog.appendChild(strip);
     dialog.appendChild(inspector(el('div'), run, { labels }));
-    showDialog(dialog);
+    openDialog(dialog);
     dialog.scrollTop = 0;
   } catch (e) {
     toast(e instanceof ApiError ? e.message : String(e), true);
@@ -402,7 +387,7 @@ $('detail').addEventListener('click', (event) => {
   const box = dialog.getBoundingClientRect();
   const outside = event.clientX < box.left || event.clientX > box.right
     || event.clientY < box.top || event.clientY > box.bottom;
-  if (outside) hideDialog(dialog);
+  if (outside) closeDialog(dialog);
 });
 // ↑ ↓ walk the rows while the window is open; the buttons stay for the mouse.
 $('detail').addEventListener('keydown', (event) => {

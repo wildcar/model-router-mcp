@@ -113,6 +113,8 @@ on it; adapters never touch storage/mcp directly.
    replaces its own token, and `/project` says what the journal keeps, how much text a
    model takes and how many requests its server takes at once. See «Invitations (51)» and
    «A project replaces its token (59)».
+60. ✅ The console has a light theme and draws tasks as icons; no field or table leaves its
+   card, long explanations are cut to a line. See «Screens».
 
 ## Tasks, media and billing groups (30)
 
@@ -845,7 +847,7 @@ the API `perimeter_only` is the older name: true is `internal`, false is
 | `PATCH /registry/models/{provider}/{model}` | accepts `default_params` (`{}` clears) and `context_length` (tokens, the answer included; 0 clears). The number a catalog reports wins at the next sync; Ollama reports none |
 
 Console: «Подключения» has the «Периметр» column and the «Новое подключение»
-form (it names the key's variable as the id is typed); «Проекты» has the
+window (it names the key's variable as the id is typed); «Проекты» has the
 «Периметр» list on the creation form and on the card; a model card of
 such a connection has «Параметры по умолчанию».
 
@@ -1868,6 +1870,21 @@ work list it carries «Версия и обновление»: the commit that r
 of the last check with the incoming commits, «Проверить обновления» and
 «Обновить и перезапустить», and the steps of an update while it goes and
 after (see Update from the console (53)).
+
+Both themes, light and dark, come from `css/tokens.css`, the only place a
+colour is written. The button in the header goes round «как в системе» (the
+default), «светлая», «тёмная»; the choice stays in the browser. The page an
+applicant sees has no script and follows the system.
+
+Tasks are drawn as icons, what goes in, an arrow, what comes out, one group
+per result (`core/tasks.js`); the identifiers are in the tooltip and in hidden
+text. The applicant's page names them in words.
+
+«Синхронизировать каталоги» answers right under the button, above the table:
+servers that did not reply, then what changed by provider, then one line each
+for providers without a key and without a list. A connection is added and
+edited in a window over the table. Rarely used settings of a model card are
+folded, open when they hold a value.
 
 The «Прогон» form is generated from capabilities, so a field is present exactly
 when the adapter behind the chosen pair reads it. Model choice has two modes

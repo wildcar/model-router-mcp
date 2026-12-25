@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+import { taskIcons } from '../../router_mcp/web/static/js/core/tasks.js';
 import { installGlobals, makeDocument, parseFixture } from './dom-stub.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -352,6 +353,20 @@ async function runPage(page, templateName, assertions) {
   console.log(notes.splice(0).join('\n'));
 }
 
+// Task icons: one group per result, so what a model reads and what it gives are
+// never mixed into a pair it does not support.
+{
+  const doc = makeDocument();
+  installGlobals(doc, {});
+  const groups = taskIcons(['text-to-image', 'image-to-text', 'text-to-text']).querySelectorAll('.task')
+    .map((g) => g.querySelectorAll('.kind').map((k) => k.className.split('kind-')[1]).join(' '));
+  check('значки: задачи сгруппированы по результату',
+    groups.join(' | ') === 'text image text | text image', groups.join(' | '));
+  check('значки: без задач стоит прочерк', taskIcons([]).textContent === '—');
+  check('значки: незнакомая задача не роняет страницу',
+    taskIcons(['smell-to-text']).textContent.includes('smell-to-text'));
+}
+
 const text = (doc, id) => doc.getElementById(id)?.textContent ?? '';
 const rowsOf = (doc, id) => doc.querySelector(`#${id} tbody`)?.children.length ?? 0;
 
@@ -518,7 +533,7 @@ await runPage('spend', 'spend', async (doc, calls, settleNow) => {
     rent.includes('800,00 ₽') && rent.includes('доля роутера 50%') && rent.includes('это оценка'), rent);
   check('аренда: проект и запросы без проекта',
     rent.includes('Posinus') && rent.includes('600,00 ₽') && rent.includes('без проекта'), rent);
-  check('аренда: предупреждает о запросах без токенов', rent.includes('У картинок нет'), rent);
+  check('аренда: предупреждает о запросах без токенов', rent.includes('Запросов без токенов: 2'), rent);
   doc.getElementById('r-items').querySelectorAll('button')
     .find((b) => b.textContent === 'Изменить').dispatch('click');
   await settleNow();
@@ -581,6 +596,10 @@ await runPage('models', 'models', async (doc, calls, settleNow) => {
   // Facet counts come back with the rows, so the sidebar cannot disagree.
   check('модели: фасеты со счётчиками построены',
     doc.getElementById('facet-groups').children.length > 0);
+  // Tasks are drawn, and their identifiers stay in the node for the API's sake.
+  const drawn = doc.querySelector('#models tbody').querySelector('.tasks');
+  check('модели: задачи показаны значками', drawn.querySelectorAll('.kind').length > 0
+    && drawn.textContent.length > 0, drawn.textContent);
   // Opening a row must build the price card with the unit inside the field.
   doc.querySelector('#models tbody').children[0].dispatch('click');
   const card = doc.getElementById('card');
@@ -676,6 +695,20 @@ await runPage('connections', 'connections', async (doc, _calls, settleNow) => {
     && row.priority === null, JSON.stringify(row));
   check('подключения: загрузка и очередь видны в таблице',
     body.textContent.includes('не больше 2') && body.textContent.includes('ждут 3'));
+  // The sync report opens above the table: under it nobody saw it arrive.
+  field('sync').dispatch('click');
+  await settleNow();
+  const pane = field('pane-providers').querySelector('.card');
+  const order = pane.children.map((n) => n.id || n.className);
+  check('подключения: отчёт синхронизации стоит над таблицей',
+    order.indexOf('reports') < order.indexOf('table-wrap') && order.includes('reports'),
+    order.join(' '));
+  check('подключения: в отчёте прочитанные отдельно от пропущенных',
+    field('reports').hidden === false
+    && text(doc, 'reports').includes('Каталогов прочитано: 1')
+    && text(doc, 'reports').includes('Без ключа: deepseek'), text(doc, 'reports'));
+  check('подключения: кнопка вернула свою подпись', field('sync').disabled === false
+    && text(doc, 'sync') === 'Синхронизировать каталоги', text(doc, 'sync'));
   doc.getElementById('fx-value').value = '80';
   doc.getElementById('fx-set').dispatch('click');
   await settleNow();

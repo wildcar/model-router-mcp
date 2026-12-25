@@ -8,7 +8,8 @@
 
 import { api, ApiError, query } from '../core/api.js';
 import { el, clear, fill, toast } from '../core/dom.js';
-import { pricePerMillion } from '../core/format.js';
+import { localTime, pricePerMillion } from '../core/format.js';
+import { taskIcons } from '../core/tasks.js';
 import { readParams, writeParams } from '../core/state.js';
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +33,9 @@ const FACET_TITLES = {
 const STATE_WORDS = { active: 'активные', retired: 'снятые' };
 
 let facets = {};
+// The groups a search starts from are open, the bookkeeping ones are a click
+// away. Kept here because the sidebar is redrawn with every answer.
+const unfolded = new Set(['task', 'provider', 'state']);
 const selection = new Map();   // "provider\u0000model_id" -> {service_provider_id, model_id}
 let lastBulk = null;           // what an undo would put back
 
@@ -49,6 +53,8 @@ function facetLabel(field, value) {
   if (field === 'price_source_kind') {
     return caps.labels.price_source_kinds[value]?.label || value;
   }
+  if (field === 'task') return caps.labels.tasks?.[value]?.label || value;
+  if (field === 'modality') return caps.labels.modalities?.[value]?.label || value;
   if (field === 'source') return caps.labels.sources[value]?.label || value;
   return value;
 }
@@ -57,8 +63,13 @@ function facetLabel(field, value) {
 function renderFacets() {
   const active = filters();
   fill($('facet-groups'), FACET_FIELDS.filter((f) => facets[f]).map((field) => {
-    const group = el('section', undefined, { className: 'facet-group' });
-    group.appendChild(el('h4', FACET_TITLES[field]));
+    const group = el('details', undefined, { className: 'facet-group' });
+    group.open = unfolded.has(field) || Boolean(active[field]);
+    group.addEventListener('toggle', () => {
+      if (group.open) unfolded.add(field);
+      else unfolded.delete(field);
+    });
+    group.appendChild(el('summary', FACET_TITLES[field]));
     for (const [value, count] of Object.entries(facets[field])) {
       const line = el('label', undefined, { className: 'facet' });
       const box = el('input');
@@ -69,7 +80,11 @@ function renderFacets() {
         load().catch((e) => toast(e.message, true));
       });
       line.appendChild(box);
-      line.appendChild(el('span', facetLabel(field, value)));
+      const name = el('span', undefined, { className: 'facet-name' });
+      if (field === 'task') name.appendChild(taskIcons([value]));
+      name.appendChild(el('span', facetLabel(field, value),
+        { className: 'txt', title: facetLabel(field, value) }));
+      line.appendChild(name);
       line.appendChild(el('span', count, { className: 'num muted' }));
       group.appendChild(line);
     }
@@ -172,10 +187,13 @@ function render() {
     pick.appendChild(box);
     tr.appendChild(pick);
 
+    const name = el('td');
+    name.appendChild(el('span', model.model_id, { className: 'mono' }));
+    name.appendChild(el('span', model.service_provider, { className: 'sub' }));
+    tr.appendChild(name);
+
     for (const cell of [
-      model.service_provider,
-      { text: model.model_id, className: 'mono' },
-      (model.tasks || model.modalities).join(','),
+      { node: taskIcons(model.tasks || model.modalities) },
       model.tier,
       // Marked where the number in the column is only half the story: a row with
       // peak hours shows its base rate, and an unmarked table would read as the
@@ -186,7 +204,9 @@ function render() {
         title: peakTitle(model) },
     ]) {
       const spec = (cell === null || typeof cell !== 'object') ? { text: cell } : cell;
-      tr.appendChild(el('td', spec.text, spec));
+      const td = el('td', spec.text, spec);
+      if (spec.node) td.appendChild(spec.node);
+      tr.appendChild(td);
     }
     tr.appendChild(priceOriginCell(model));
     tr.appendChild(stateCell(model));
@@ -288,6 +308,16 @@ function priceField(id, label, perMillion) {
   return wrap;
 }
 
+// A setting most models never need: one line until it is opened. Open from the
+// start when the row already holds a value, so nothing set is out of sight.
+function fold(title, hint, isSet) {
+  const box = el('details', undefined, { className: 'fold' });
+  box.open = Boolean(isSet);
+  box.appendChild(el('summary', title));
+  if (hint) box.appendChild(el('p', hint, { className: 'hint' }));
+  return box;
+}
+
 // Attachment roles, from the glossary: one word per concept, in one file. A
 // copy here would drift from «Прогон», which offers the same six.
 const roles = () => caps.labels.attachment_roles || [];
@@ -296,12 +326,9 @@ const roles = () => caps.labels.attachment_roles || [];
 // image is possible: on a chat row it would be six empty fields teaching the
 // operator to scroll past the card.
 function inputMapFields(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Роли вложений'));
-  box.appendChild(el('p',
-    'Схема модели публикует имена вроде human_img и garm_img и не говорит, где что. '
-    + 'Пустое поле — вложение подставляется по порядку, как раньше.',
-    { className: 'hint' }));
+  const box = fold('Роли вложений',
+    'Как у модели называется вход для каждого файла. Пустые подставляются по порядку.',
+    Object.keys(model.input_map || {}).length);
   for (const { value: role, label, help } of roles()) {
     const wrap = el('label', undefined, { className: 'price-field', title: help });
     wrap.appendChild(document.createTextNode(label));
@@ -317,13 +344,10 @@ function inputMapFields(model) {
 // What the model does. A catalog often names an id and nothing else, and the
 // router then goes by the name; this is where a person corrects it.
 function tasksField(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Задачи модели'));
-  box.appendChild(el('p',
+  const box = fold('Задачи модели',
     `${model.tasks_by_hand ? 'Заданы вручную, каталог их не меняет.' : 'Взяты из каталога или угаданы по имени.'} `
-    + 'Через запятую, например text-to-text или text-to-embeddings. '
-    + 'Пустое поле вернёт задачи из каталога при ближайшей синхронизации.',
-    { className: 'hint' }));
+    + 'Через запятую. Пустое поле вернёт задачи из каталога.',
+    model.tasks_by_hand);
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('input', undefined, { id: 'edit-tasks' });
   input.value = (model.tasks || []).join(', ');
@@ -344,14 +368,9 @@ function readTasks(model) {
 // This model's own knobs. One text field rather than six: the names come from
 // the model's page at the provider and there is no list to offer.
 function extraParamsField(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Свои параметры модели'));
-  box.appendChild(el('p',
-    'Имена входов модели через запятую, например scale, category. Разрешает то, '
-    + 'что адаптер не объявил: апскейлер добавляется без правки кода. Имя, '
-    + 'которого нет в схеме модели, всё равно не уйдёт и попадёт в '
-    + '«проигнорировано».',
-    { className: 'hint' }));
+  const box = fold('Свои параметры модели',
+    'Имена входов модели через запятую. Появятся полями на «Прогоне».',
+    (model.extra_params || []).length);
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('input', undefined, { id: 'edit-extra-params' });
   input.value = (model.extra_params || []).join(', ');
@@ -380,14 +399,10 @@ function routingCheckText(check) {
 }
 
 function providerRoutingField(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Хосты OpenRouter'));
-  box.appendChild(el('p',
-    'Объект provider из API OpenRouter в JSON, например '
-    + '{"only": ["novita/fp8", "phala/fp8"]}. Пустое поле: OpenRouter сам '
-    + 'выбирает из всех хостов, по их ценам. Цену строки при этом ставьте '
-    + 'вручную по самому дорогому из закреплённых.',
-    { className: 'hint' }));
+  const box = fold('Хосты OpenRouter',
+    'Объект provider из API OpenRouter. Пусто: OpenRouter выбирает хост сам. Если хосты '
+    + 'закреплены, цену поставьте вручную по самому дорогому.',
+    Object.keys(model.provider_routing || {}).length || routingCheckText(model.routing_check));
   const lost = routingCheckText(model.routing_check);
   if (lost) box.appendChild(el('p', lost, { className: 'hint warn' }));
   const wrap = el('label', undefined, { className: 'price-field' });
@@ -406,14 +421,9 @@ function providerRoutingField(model) {
 // its reasoning into the answer until the request switches thinking off, and
 // no caller should have to know that.
 function defaultParamsField(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Параметры по умолчанию'));
-  box.appendChild(el('p',
-    'Объект JSON, который роутер добавляет в каждый запрос к этой модели, например '
-    + '{"chat_template_kwargs": {"enable_thinking": false}}. Параметр, который '
-    + 'прислал вызывающий, перекрывает одноимённый отсюда. Пустое поле: ничего '
-    + 'не добавляется.',
-    { className: 'hint' }));
+  const box = fold('Параметры по умолчанию',
+    'JSON, который роутер добавляет в каждый запрос. Параметр из самого запроса важнее.',
+    Object.keys(model.default_params || {}).length);
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('textarea', undefined, { id: 'edit-default-params' });
   const params = model.default_params || {};
@@ -429,32 +439,22 @@ function defaultParamsField(model) {
 // gateway that names the upstream dollar price and debits something else, and
 // at a different ratio per model (BotHub, ADR-0011).
 function costFactorField(model, connection) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Множитель к сумме поставщика'));
   const unit = connection.currency === 'RUB' ? 'рублях' : 'долларах';
-  const noDefault = connection.cost_factor === null || connection.cost_factor === undefined;
-  const named = connection.caps_price !== null && connection.caps_price !== undefined;
+  const has = (value) => value !== null && value !== undefined;
   let fallback;
-  if (named) {
-    fallback = 'Это подключение само называет списание в текстовых ответах, и записывается '
-      + 'оно. Множитель нужен на случай, если списания в ответе не окажется.';
-  } else if (!noDefault) {
-    const shown = Number(connection.cost_factor).toLocaleString('ru-RU');
-    fallback = 'Без своего берётся множитель подключения, ' + shown
-      + ', и расход помечается как оценка.';
+  if (has(connection.caps_price)) {
+    fallback = 'Это подключение называет списание само, множитель здесь запасной.';
+  } else if (has(connection.cost_factor)) {
+    fallback = `Пусто: берётся множитель подключения, ${
+      Number(connection.cost_factor).toLocaleString('ru-RU')}, с пометкой оценки.`;
   } else if (connection.currency === 'RUB') {
-    fallback = 'У подключения запасного множителя нет: без своего стоимость запросов '
-      + 'к этой модели останется неизвестной и в лимит проекта не попадёт.';
+    fallback = 'Пусто: стоимость останется неизвестной и в лимит проекта не войдёт.';
   } else {
-    fallback = 'У подключения запасного множителя нет: без своего записывается сумма '
-      + 'из ответа как есть, с пометкой оценки.';
+    fallback = 'Пусто: сумма из ответа записывается как есть, с пометкой оценки.';
   }
-  box.appendChild(el('p',
-    'Шлюз в ответе называет цену первоисточника в долларах, а списывает своё. '
-    + 'Сумма из ответа умножается на это число и записывается в ' + unit
-    + ' как списание поставщика. Число берётся из выписки: списанная сумма одного '
-    + 'запроса, делённая на usage.cost того же запроса. ' + fallback,
-    { className: 'hint' }));
+  const box = fold('Множитель к сумме поставщика',
+    `Списание в ${unit} из выписки, делённое на usage.cost того же запроса. ${fallback}`,
+    has(model.cost_factor));
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('input', undefined, { id: 'edit-cost-factor' });
   input.type = 'number';
@@ -517,12 +517,9 @@ function readProviderRouting() {
 // a two-page spread is unpredictable»; the operator who found out does, here,
 // and the applications where a user picks a model show it next to the name.
 function descriptionField(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Описание'));
-  box.appendChild(el('p',
-    'Что модель умеет и чего не умеет — словами. Читают операторы здесь и '
-    + 'приложения, где пользователь выбирает модель. Пустое поле — без описания.',
-    { className: 'hint' }));
+  const box = fold('Описание',
+    'Что модель умеет и чего не умеет. Его видят и приложения, где выбирают модель.',
+    model.description);
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('textarea', undefined, { id: 'edit-description' });
   input.value = model.description || '';
@@ -535,13 +532,10 @@ function descriptionField(model) {
 // How much fits. A local server is started with a window of its own, smaller than
 // the one in the model's description, and its catalog does not name it.
 function contextField(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Контекст'));
-  box.appendChild(el('p',
-    'Сколько токенов помещается в запрос вместе с рассуждением и ответом. Укажите то, с чем '
-    + 'запущен сервер: в описании модели число бывает больше. Проекты видят его в своём '
-    + 'списке моделей. Если сервер сам сообщает размер, синхронизация вернёт его значение.',
-    { className: 'hint' }));
+  const box = fold('Контекст',
+    'Сколько токенов помещается вместе с ответом. Укажите то, с чем запущен сервер. '
+    + 'Если он сообщает размер сам, синхронизация вернёт его значение.',
+    model.context_length);
   const wrap = el('label', undefined, { className: 'price-field' });
   const input = el('input', undefined, { id: 'edit-context', type: 'number' });
   input.min = '0';
@@ -557,12 +551,9 @@ function contextField(model) {
 // figure — which is not what the row costs right now, and the card has to say so
 // rather than let the operator read the cheaper half of a two-rate price list.
 function priceScheduleFields(model) {
-  const box = el('div', undefined, { className: 'input-map' });
-  box.appendChild(el('h3', 'Пиковые часы'));
-  box.appendChild(el('p',
-    'Окна времени по UTC через запятую и множитель. Цены выше — базовая ставка '
-    + 'вне окон; внутри они умножаются. Пустое поле — цена одна круглые сутки.',
-    { className: 'hint' }));
+  const box = fold('Пиковые часы',
+    'Внутри этих окон цены выше умножаются. Пусто: цена одна круглые сутки.',
+    model.price_schedule);
   const windows = el('label', undefined, { className: 'price-field' });
   windows.appendChild(document.createTextNode('Окна, UTC'));
   const wInput = el('input', undefined, { id: 'edit-peak-windows' });
@@ -623,32 +614,49 @@ function takesImages(model) {
   return (model.tasks || []).some((t) => t.startsWith('image-to-'));
 }
 
+function closeCard() {
+  selected = null;
+  $('card').hidden = true;
+  const { model, of, ...rest } = readParams();
+  writeParams(rest);
+  render();
+}
+
 function select(model) {
   selected = model;
-  writeParams({ ...readParams(), model: model.model_id, provider: model.service_provider });
+  // `of`, not `provider`: that one is the sidebar's filter, and opening a card
+  // used to narrow the table to its provider at the next search.
+  writeParams({ ...readParams(), model: model.model_id, of: model.service_provider });
   const card = $('card');
   card.hidden = false;
   clear(card);
 
-  card.appendChild(el('h2', `${model.service_provider} · ${model.model_id}`,
+  const head = el('div', undefined, { className: 'report-head' });
+  head.appendChild(el('h2', `${model.service_provider} · ${model.model_id}`,
     { className: 'mono' }));
+  head.appendChild(el('span', undefined, { className: 'spacer' }));
+  head.appendChild(el('button', '×', { className: 'small', title: 'Закрыть', onClick: closeCard }));
+  card.appendChild(head);
   const facts = el('table', undefined, { className: 'kv' });
   const body = el('tbody');
   for (const [key, value] of [
     ['Вендор', model.model_provider],
-    ['Задачи', (model.tasks || []).join(', ')],
-    ['Группы тарификации', model.modalities.join(', ')],
+    ['Задачи', taskIcons(model.tasks || [])],
+    ['Группы тарификации',
+      model.modalities.map((m) => caps.labels.modalities?.[m]?.label || m).join(', ')],
     ['Контекст', model.context_length || '—'],
     ['Ценовой уровень', model.tier],
     ['Строка', caps.labels.sources[model.source]?.label || model.source],
     // Whether anything ever answered on this id. A catalog entry and a seed both
     // look identical here until one of them has served a request.
-    ['Подтверждена ответом', model.confirmed_at || 'ответа не было'],
+    ['Подтверждена ответом', model.confirmed_at ? localTime(model.confirmed_at) : 'ответа не было'],
     ['Ревизия', model.revision],
   ]) {
     const tr = el('tr');
     tr.appendChild(el('th', key));
-    tr.appendChild(el('td', value, { className: 'mono' }));
+    const td = el('td', value instanceof Node ? undefined : value, { className: 'mono' });
+    if (value instanceof Node) td.appendChild(value);
+    tr.appendChild(td);
     body.appendChild(tr);
   }
   facts.appendChild(body);
@@ -666,8 +674,7 @@ function select(model) {
   card.appendChild(priceField('edit-cache-read', 'Чтение кэша', model.cache_read_price));
   if (!model.cache_read_price) {
     card.appendChild(el('p',
-      'Ставка чтения кэша не задана: кэшированные токены считаются по цене промпта, '
-      + 'и вся сумма помечается прикидкой.',
+      'Не задано: токены из кэша считаются по цене промпта, сумма помечается прикидкой.',
       { className: 'hint warn' }));
   }
 
@@ -681,8 +688,7 @@ function select(model) {
       'edit-compute', 'Секунда расчёта', '$/с', model.compute_price_per_second));
     if (!model.compute_price_per_second) {
       card.appendChild(el('p',
-        'Ставка за секунду расчёта не задана: прогон запишется как «нет методики», '
-        + 'а не как бесплатный. Цену смотрите на странице модели у поставщика.',
+        'Не задано: прогон запишется без суммы. Цена есть на странице модели у поставщика.',
         { className: 'hint warn' }));
     }
   }
@@ -700,14 +706,11 @@ function select(model) {
   card.appendChild(descriptionField(model));
 
   const origin = caps.labels.price_source_kinds[model.price_source_kind];
-  card.appendChild(el('p', `Откуда: ${origin?.label || model.price_source_kind}`,
-    { className: 'hint', title: origin?.help || '' }));
   card.appendChild(el('p',
-    'Введённая вручную цена переживёт синхронизацию: защита завязана на происхождение цены, '
-    + 'а строка продолжит получать обновления имени, контекста и задач.',
-    { className: 'hint' }));
+    `Цена: ${origin?.label || model.price_source_kind}. Введённую вручную синхронизация не тронет.`,
+    { className: 'hint', title: origin?.help || '' }));
 
-  const actions = el('div', undefined, { className: 'row' });
+  const actions = el('div', undefined, { className: 'row card-actions' });
   actions.appendChild(el('button', 'Сохранить', {
     className: 'primary',
     onClick: () => save(model).catch((e) => toast(e.message, true)),
@@ -737,16 +740,14 @@ function renderOffer(answer) {
   offered.clear();
   if (!answer.has_catalog) {
     host.appendChild(el('p',
-      `Подключение ${answer.provider_id} не умеет запрашивать список моделей, даже если `
-      + 'он есть у поставщика. Нужные модели добавьте вручную.',
+      `У ${answer.provider_id} нет списка моделей. Добавьте нужные вручную.`,
       { className: 'hint warn' }));
     return;
   }
   host.appendChild(el('p',
     `${answer.provider_id}: предлагает ${answer.total}, в реестре ${answer.known}.`
     + (answer.scope === 'browse'
-      ? ' Каталог этого поставщика не хранится целиком — отметьте нужные.'
-      : ' Синхронизация хранит этот каталог полностью.'),
+      ? ' Отметьте нужные.' : ' Синхронизация хранит этот каталог полностью.'),
     { className: 'hint' }));
 
   const table = el('table');
@@ -775,7 +776,7 @@ function renderOffer(answer) {
     tr.appendChild(pick);
     tr.appendChild(el('td', item.model_id, { className: 'mono' }));
     tr.appendChild(el('td', item.display_name));
-    tr.appendChild(el('td', (item.tasks || []).join(', ')));
+    tr.appendChild(el('td', undefined, { children: [taskIcons(item.tasks)] }));
     tr.appendChild(el('td', item.context_length || '—', { className: 'num' }));
     // Three states, three different facts: never stored, stored but nothing ever
     // answered on it, and confirmed by an answer on such a date.
@@ -790,7 +791,7 @@ function renderOffer(answer) {
     body.appendChild(tr);
   }
   table.appendChild(body);
-  host.appendChild(table);
+  host.appendChild(el('div', undefined, { className: 'table-wrap', children: [table] }));
 
   const adopt = el('button', 'Добавить в реестр (0)', {
     id: 'adopt',
@@ -944,8 +945,7 @@ function addModelForm() {
   clear(card);
   card.appendChild(el('h2', 'Добавить модель вручную'));
   card.appendChild(el('p',
-    'Ручная строка у поставщика с каталогом будет снята при первой же синхронизации: '
-    + 'цикл деприкации не отличает её от исчезнувшей модели.',
+    'Если у поставщика есть каталог и модели в нём нет, синхронизация снимет эту строку.',
     { className: 'hint warn' }));
   const fields = [
     ['add-sp', 'Поставщик', 'openrouter'],
@@ -957,7 +957,7 @@ function addModelForm() {
     ['add-source', 'Ссылка на прайс', ''],
   ];
   for (const [id, label, placeholder] of fields) {
-    const wrap = el('label', undefined, { className: 'grow' });
+    const wrap = el('label', undefined, { className: 'price-field' });
     wrap.appendChild(document.createTextNode(label));
     const input = el('input', undefined, { id });
     input.placeholder = placeholder;
@@ -965,7 +965,10 @@ function addModelForm() {
     wrap.appendChild(input);
     card.appendChild(wrap);
   }
-  card.appendChild(el('button', 'Добавить', {
+  const actions = el('div', undefined, { className: 'row card-actions' });
+  card.appendChild(actions);
+  actions.appendChild(el('button', 'Отмена', { onClick: closeCard }));
+  actions.appendChild(el('button', 'Добавить', {
     className: 'primary',
     onClick: async () => {
       try {
@@ -1040,7 +1043,8 @@ $('undo-action').addEventListener('click', async () => {
   if (params.search) $('search').value = params.search;
   await load();
   if (params.model) {
-    const match = rows.find((m) => m.model_id === params.model);
+    const match = rows.find((m) => m.model_id === params.model
+      && (!params.of || m.service_provider === params.of));
     if (match) select(match);
   }
 })().catch((error) => toast(`Не удалось загрузить реестр: ${error.message}`, true));

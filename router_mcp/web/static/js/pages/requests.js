@@ -8,6 +8,7 @@
 //
 // Words a project typed are data: they are set as text, never as markup.
 
+import { taskIcons } from '../core/tasks.js';
 import { api } from '../core/api.js';
 import { el, row, clear, toast } from '../core/dom.js';
 import { localTime, rub } from '../core/format.js';
@@ -181,7 +182,7 @@ function modelSearch() {
       const tr = row([
         { text: model.provider, className: 'mono' },
         { text: model.model_id, className: 'mono trunc', title: model.display_name || '' },
-        { text: (model.tasks || []).join(', '), className: 'muted' },
+        { node: taskIcons(model.tasks) },
       ]);
       const cell = el('td');
       cell.appendChild(el('button', 'Добавить', {
@@ -235,8 +236,7 @@ function changeBlock(request) {
   const money = 'limit_rub' in (request.asked || {});
   if (request.kind === 'message' && !locked) {
     block.appendChild(el('p',
-      'Проект задал вопрос. Ответьте в переписке. Если решение в том, чтобы выдать '
-      + 'модель, добавьте её здесь и одобрите заявку.', { className: 'hint' }));
+      'Проект задал вопрос. Ответьте или добавьте модель и одобрите заявку.', { className: 'hint' }));
   }
   if (add.length || (!locked && request.kind !== 'limit')) {
     block.appendChild(el('h4', locked ? 'Просил добавить' : 'Добавить'));
@@ -261,7 +261,7 @@ function changeBlock(request) {
     input.addEventListener('input', () => { limit = input.value; });
     const line = el('div', undefined, { className: 'row fields' });
     line.appendChild(field('Новый лимит в месяц, ₽', input,
-      'Здесь то, о чём просит проект. Пусто: без лимита.'));
+      'Пусто: без лимита.'));
     block.appendChild(line);
   }
   if (locked) block.appendChild(outcome(request));
@@ -309,8 +309,7 @@ function threadBlock(request) {
   text.value = words;
   text.addEventListener('input', () => { words = text.value; });
   block.appendChild(field('Сообщение проекту', text,
-    'Его можно отправить отдельно, как вопрос, или вместе с решением. Для отказа оно '
-    + 'обязательно.'));
+    'Для отказа обязательно.'));
   const { server, to } = card.letters;
   block.appendChild(el('div', server && to
     ? `Проект прочитает его в заявке и получит письмом на ${to}.`

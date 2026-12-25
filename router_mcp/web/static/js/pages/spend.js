@@ -112,7 +112,7 @@ function renderRows(items) {
   fill(body, items.map((item) => {
     const share = item.confirmed_share;
     const shareCell = share === null
-      ? el('span', '—', { className: 'muted' })
+      ? el('span', '—', { className: 'num muted' })
       : el('span', `${Math.round(share * 100)}%`, {
           className: share < 0.5 ? 'num warn' : 'num',
           title: share < 0.5

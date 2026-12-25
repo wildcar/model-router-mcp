@@ -57,9 +57,11 @@ def test_templates_carry_no_logic() -> None:
     """
     offenders = []
     for path in WEB_DIR.glob("templates/*.html"):
-        text = path.read_text()
-        if "<script" in text and 'type="module" src=' not in text:
-            offenders.append(path.name)
+        text = re.sub(r"\{#.*?#\}", "", path.read_text(), flags=re.S)
+        # A script tag may only point at a file: `src` is there and the body empty.
+        for attrs, inside in re.findall(r"<script\b([^>]*)>(.*?)</script>", text, re.S):
+            if " src=" not in attrs or inside.strip():
+                offenders.append(path.name)
     assert not offenders, f"inline <script> in templates: {offenders}"
 
 

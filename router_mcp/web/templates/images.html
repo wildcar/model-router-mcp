@@ -7,12 +7,10 @@
    without IntersectionObserver and for the node harness. #}
 <section class="card">
   <h2>Картинки в запросах и ответах</h2>
-  <p class="hint">Сначала новые. Номер записи ведёт в журнал, картинка открывается
-    в полном размере в новой вкладке.</p>
   {# The journal's filter row, minus what says nothing about a picture: the
      billing group (the task already tells drawn from edited), and the money
      and routing checkboxes. Same ids, same component (log-filters.js). #}
-  <div class="row">
+  <div class="row filters">
     <label>Метка пользователя
       <input id="f-user" placeholder="(все)" list="f-user-options" autocomplete="off">
     </label>

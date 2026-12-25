@@ -6,8 +6,6 @@
 <section class="card" id="first-run" hidden>
   <h2>Сервис запущен, данных пока нет</h2>
   <ol id="steps"></ol>
-  <p class="hint">Сервис отправляет запросы к разным моделям через один интерфейс,
-    считает стоимость и пишет журнал. Консоль нужна для проверки и настройки.</p>
 </section>
 
 <div class="tiles">
@@ -60,6 +58,7 @@
   <pre id="update-error" class="mono" hidden></pre>
 </section>
 
+<div class="pair">
 {# Retention lives next to the size the tiles report: the number that makes an
    operator want to delete something is the number they should be looking at
    while they decide (§21). #}
@@ -69,8 +68,7 @@
   <table class="kv"><tbody id="retention"></tbody></table>
   <div class="row actions">
     <button id="purge" type="button" class="danger">Удалить по политике</button>
-    <span class="hint">Записи журнала — единственный след того, что было
-      потрачено. Удаление необратимо.</span>
+    <span class="hint">Удаление необратимо, вместе с записями уйдёт и история расхода.</span>
   </div>
 </section>
 
@@ -83,16 +81,16 @@
   <table class="kv"><tbody id="notify"></tbody></table>
   <div class="row actions">
     <button id="notify-test" type="button">Отправить пробное</button>
-    <span class="hint">Каналы и фильтры задаются в .env
-      (NOTIFY_TELEGRAM_*, NOTIFY_EMAIL_*, NOTIFY_MUTE_CODES).</span>
+    <span class="hint">Каналы и фильтры задаются в <code>.env</code>, переменные <code>NOTIFY_*</code>.</span>
   </div>
 </section>
+</div>
 
 <section class="card">
   <h2>Последние ошибки</h2>
   <table id="errors"><thead><tr>
     <th scope="col">Время</th><th scope="col">Метка</th><th scope="col">Канал</th>
-    <th scope="col">Мод.</th><th scope="col">Ошибка</th><th scope="col"></th>
+    <th scope="col">Задача</th><th scope="col">Ошибка</th><th scope="col"></th>
   </tr></thead><tbody></tbody></table>
   <p id="no-errors" class="hint" hidden>Ошибок за последние сутки нет.</p>
 </section>

@@ -154,7 +154,7 @@ function renderParams() {
       // A JSON object typed in by hand (the questions of a decisions call): a
       // one-line input cannot hold it. Parsed in `collectParams`.
       field = el('textarea');
-      field.rows = 6;
+      field.rows = 3;
       field.spellcheck = false;
       if (spec.default !== null && spec.default !== undefined) {
         field.placeholder = JSON.stringify(spec.default);

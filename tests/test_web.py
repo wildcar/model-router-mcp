@@ -6,6 +6,9 @@ only be run once per process, matching the real one-app-per-process deployment.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 
 def test_health_is_status_only(client):
     """Public health says alive and nothing else: the version and the provider
@@ -20,6 +23,23 @@ def test_pages_render(client):
         r = client.get(path)
         assert r.status_code == 200
         assert "Model Router" in r.text
+
+
+def test_theme_is_known_before_the_first_paint(client):
+    """A module or a late script would flash the wrong colours: theme.js is a
+    classic script that stands before the stylesheets."""
+    head = client.get("/").text.split("</head>")[0]
+    assert '<script src="/static/js/theme.js' in head
+    assert head.index("theme.js") < head.index("tokens.css")
+    assert client.get("/static/js/theme.js").status_code == 200
+
+
+def test_colours_live_in_the_tokens_only():
+    """A raw colour in a page sheet is right in one theme and wrong in the other."""
+    static = Path(__file__).resolve().parent.parent / "router_mcp" / "web" / "static"
+    for sheet in ("app.css", "css/tasks.css"):
+        text = re.sub(r"url\([^)]*\)", "", (static / sheet).read_text())
+        assert not re.findall(r"#[0-9a-fA-F]{3,8}\b(?=[;\s,)])|rgba?\(", text), sheet
 
 
 def test_navigation_has_seven_items(client):

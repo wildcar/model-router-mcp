@@ -5,6 +5,7 @@
 // shapes the screen (§14): on an empty installation this shows a list of steps,
 // not a wall of zeroes — three empty tables teach an operator nothing.
 
+import { taskIcons } from '../core/tasks.js';
 import { api, query } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
 import { localTime, money } from '../core/format.js';
@@ -391,7 +392,7 @@ async function boot() {
       localTime(entry.created_at),
       entry.external_user_id,
       caps.labels.channels[entry.channel]?.label || entry.channel,
-      entry.task || entry.modality,
+      entry.task ? { node: taskIcons([entry.task]) } : entry.modality,
       { text: entry.error_message || '—', className: 'trunc', title: entry.error_message || '' },
       el('a', `#${entry.id}`, { href: `/logs?log=${entry.id}` }),
     ]));

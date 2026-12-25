@@ -16,8 +16,7 @@
       </label>
       <label>Метка пользователя
         <input id="user" type="text" value="web-tester">
-        <span class="under">Любая строка для группировки статистики.
-          На доступ и маршрутизацию не влияет</span>
+        <span class="under">Для группировки в статистике</span>
       </label>
     </div>
 
@@ -39,11 +38,11 @@
               <option value="cheap">cheap</option>
               <option value="expensive">expensive</option>
             </select>
-            <span class="under">Проставлен в реестре по сумме ставок</span>
+            <span class="under">По сумме ставок модели</span>
           </label>
           <label>Поставщик
             <select id="auto-provider"><option value="">— любой —</option></select>
-            <span class="under">Через кого идёт запрос и чей ключ тратится</span>
+            <span class="under">Чей ключ тратится</span>
           </label>
         </div>
         <p id="auto-choice" class="hint"></p>
@@ -80,7 +79,6 @@
         <div class="row">
           <label class="grow">Модель для сравнения
             <select id="multi-pick"></select>
-            <span class="under">Выберите и нажмите «Добавить»</span>
           </label>
           <button type="button" id="multi-add">Добавить</button>
           <label>Повторов
@@ -91,6 +89,21 @@
         <p id="multi-empty" class="hint">Пока не выбрано ни одной модели.</p>
       </div>
       <p id="registry-freshness" class="hint"></p>
+    </fieldset>
+
+    <fieldset class="block">
+      <legend>Промпт</legend>
+      <label class="grow" id="text-field">
+        <textarea id="prompt" rows="6" placeholder="Введите текст…"></textarea>
+      </label>
+      <label class="grow" id="file-field" hidden><span id="file-label">Файл</span>
+        <input id="attachments" type="file" multiple>
+        <span class="under" id="file-help"></span>
+      </label>
+      <!-- One row per chosen file, with its role, when the model takes more
+           than one picture. A flat list can only order files, and order does not
+           say which photograph is the garment. -->
+      <div id="file-roles" class="file-roles" hidden></div>
     </fieldset>
 
     <fieldset class="block">
@@ -108,36 +121,19 @@
       <legend>Параметры генерации</legend>
       <div class="row" id="params"></div>
       <p id="params-empty" class="hint" hidden>
-        Адаптер этого поставщика не читает ни одного параметра генерации.
+        У этого поставщика параметров нет.
       </p>
     </fieldset>
 
-    <fieldset class="block">
-      <legend>Промпт</legend>
-      <label class="grow" id="text-field">
-        <textarea id="prompt" rows="6" placeholder="Введите текст…"></textarea>
-        <span class="under">Черновик сохраняется в браузере автоматически</span>
-      </label>
-      <label class="grow" id="file-field" hidden><span id="file-label">Файл</span>
-        <input id="attachments" type="file" multiple>
-        <span class="under" id="file-help"></span>
-      </label>
-      <!-- One row per chosen file, with its role, when the model takes more
-           than one picture. A flat list can only order files, and order does not
-           say which photograph is the garment. -->
-      <div id="file-roles" class="file-roles" hidden></div>
-    </fieldset>
-
     <details class="block" id="server-block">
-      <summary>🔒 Настройки сервера</summary>
+      <summary>Настройки сервера</summary>
       <table class="kv"><tbody id="server-settings"></tbody></table>
-      <p class="hint">Значения задаются в <code>.env</code> и перезапуском сервиса.
-        Секреты и пути на экране не показываются.</p>
+      <p class="hint">Меняются в <code>.env</code> с перезапуском сервиса.</p>
     </details>
 
     <div class="row actions">
       <button id="show-plan" type="button">Показать план</button>
-      <span class="hint">ничего не отправляем и не тратим</span>
+      <span class="hint">Без отправки и расхода</span>
       <span class="spacer"></span>
       <button id="send" type="button" class="primary">Отправить</button>
       {# The send button turns into this while the run is going: the elapsed

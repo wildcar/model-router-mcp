@@ -6,8 +6,8 @@
    The card is built by requests.js. #}
 <div class="models-layout">
   <section class="card">
-    <div class="row">
-      <label>Показать
+    <div class="row toolbar">
+      <label class="check">Показать
         <select id="filter">
           <option value="open">открытые</option>
           <option value="">все</option>
@@ -17,16 +17,12 @@
       <span class="spacer"></span>
       <button id="reload" type="button">Обновить</button>
     </div>
-    <table id="requests"><thead><tr>
+    <div class="table-wrap"><table id="requests"><thead><tr>
       <th scope="col" class="num">№</th><th scope="col">Проект</th>
       <th scope="col">О чём</th><th scope="col">Состояние</th>
       <th scope="col">Создана</th><th scope="col">Последнее сообщение</th>
-    </tr></thead><tbody></tbody></table>
+    </tr></thead><tbody></tbody></table></div>
     <p id="empty" class="hint" hidden></p>
-    <p class="hint">Проект просит модели или другой лимит своим токеном: через
-      инструмент <code>request_change</code> или <code>/api/v1/project/requests</code>.
-      Пока вы не одобрили заявку, у проекта ничего не меняется. Правки, которые вы
-      делаете на карточке проекта сами, тоже записываются сюда, уже закрытыми.</p>
   </section>
 
   <aside class="card" id="card" hidden></aside>

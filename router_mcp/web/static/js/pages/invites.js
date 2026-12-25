@@ -11,6 +11,7 @@
 // And every call this screen makes is a plain `/api/v1/invites` request, so
 // an agent signed in to the console can do the same work without the screen.
 
+import { taskIcons } from '../core/tasks.js';
 import { api } from '../core/api.js';
 import { el, row, clear, toast } from '../core/dom.js';
 import { localTime, PERIMETERS } from '../core/format.js';
@@ -149,11 +150,8 @@ function linkBlock() {
   }));
   box.appendChild(tools);
   box.appendChild(el('div',
-    'Отдайте её тому, кого приглашаете. По ней открывается страница заявки, а агент '
-    + 'читает то же самое в JSON. В роутере остаётся только отпечаток: если ссылка '
-    + 'потеряна или попала не туда, выпустите новую, старая перестанет работать. '
-    + 'Если роутер стоит во внутренней сети, предупредите: открывать ссылку надо из '
-    + 'неё и мимо прокси, агенту для этого добавляют адрес в NO_PROXY.',
+    'Потеряли или отправили не туда: выпустите новую, старая перестанет работать. Если '
+    + 'роутер во внутренней сети, ссылку открывают из неё и мимо прокси (NO_PROXY).',
     { className: 'under' }));
   return box;
 }
@@ -279,7 +277,7 @@ function modelPicker(id, models, { locked, onChange, emptyWords }) {
       const tr = row([
         { text: model.provider, className: 'mono' },
         { text: model.model_id, className: 'mono trunc', title: model.display_name || '' },
-        { text: (model.tasks || []).join(', '), className: 'muted' },
+        { node: taskIcons(model.tasks) },
       ]);
       const action = el('td');
       action.appendChild(el('button', 'Добавить', {
@@ -316,8 +314,7 @@ function offeredBlock() {
     onChange: (models) => patch({ offered: models.map(pairOf) }, 'Список предложенных моделей сохранён'),
   }));
   block.appendChild(el('div',
-    'Эти модели заявитель увидит по ссылке и сможет отметить нужные. Кроме них он '
-    + 'об установке не узнаёт ничего.',
+    'Заявитель увидит только эти модели.',
     { className: 'under' }));
   return block;
 }
@@ -411,8 +408,7 @@ function applicationBlock(invite) {
   limit.id = 'decision-limit';
   limit.placeholder = 'без лимита';
   block.appendChild(field('Лимит в месяц при одобрении, ₽', limit,
-    'Сколько рублей проект может потратить за календарный месяц. Пусто: без лимита, '
-    + 'его можно задать позже в карточке проекта.'));
+    'Можно задать позже в карточке проекта.'));
 
   const actions = el('div', undefined, { className: 'row' });
   actions.appendChild(el('button', 'Сохранить заявку', {
@@ -508,8 +504,7 @@ function threadBlock(invite) {
   block.appendChild(actions);
   const { server, to } = card.letters || {};
   block.appendChild(el('div', server && to
-    ? `Заявитель прочитает ответ по ссылке и получит письмом на ${to}. О решении роутер `
-      + 'напишет туда же. Самой ссылки и токена в письмах нет.'
+    ? `Заявитель прочитает ответ по ссылке и в письме на ${to}. О решении роутер напишет туда же.`
     : `Заявитель прочитает ответ, когда снова откроет ссылку. Письма не будет: ${server
       ? 'почта в заявке не указана' : 'почтовый сервер не настроен'}.`,
   { className: 'under', id: 'letters' }));

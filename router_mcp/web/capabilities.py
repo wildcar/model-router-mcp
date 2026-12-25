@@ -53,17 +53,17 @@ def _param(
 PARAM_SPECS: dict[str, dict[str, Any]] = {
     "temperature": _param(
         "temperature", "number", "Температура",
-        "Разброс ответов: 0 — почти повторяемо, выше 1 — свободнее",
+        "0: почти повторяемо, выше 1: свободнее",
         min=0.0, max=2.0, step=0.1, default=None,
     ),
     "top_p": _param(
         "top_p", "number", "top_p",
-        "Доля вероятной массы, из которой выбираются слова. Меняют вместо температуры, не вместе с ней",
+        "Меняют вместо температуры, не вместе с ней",
         min=0.0, max=1.0, step=0.05, default=None,
     ),
     "max_tokens": _param(
         "max_tokens", "integer", "Предел ответа, токенов",
-        "Жёсткая граница. Упёршись в неё, модель обрывает ответ на полуслове",
+        "Дальше ответ обрывается на полуслове",
         min=1, max=200000, step=1, default=None,
     ),
     "reasoning": _param(
@@ -73,8 +73,7 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
     ),
     "web_search": _param(
         "web_search", "boolean", "Поиск в интернете",
-        "Модель сначала ищет в сети и отвечает по найденному. Если поиск у "
-        "поставщика сбоит, запрос уходит без него — фактический режим виден в "
+        "Если поиск у поставщика сбоит, запрос уходит без него: это видно в "
         "таймлайне прогона",
         default=None,
     ),
@@ -139,7 +138,7 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
     ),
     "seed": _param(
         "seed", "integer", "Зерно",
-        "Одно и то же зерно даёт тот же результат. Пусто — каждый раз новое",
+        "Одно и то же число повторяет результат",
         min=0, step=1, default=None,
     ),
     "output_format": _param(
@@ -195,8 +194,7 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
     ),
     "reasoning_effort": _param(
         "reasoning_effort", "select", "Глубина рассуждения",
-        "Сколько модели думать перед ответом. Дольше — дороже. Список у каждой "
-        "модели свой: пятёрка берёт до xhigh, gpt-5.6 — до max",
+        "Глубже значит дольше и дороже. Набор уровней у каждой модели свой",
         # The union of what the backends accept. A pinned model narrows this to
         # the levels its own catalog entry declares (`param_options` on the tree
         # node); without a pinned model the union is all the form can honestly
@@ -205,8 +203,7 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
     ),
     "response_format": _param(
         "response_format", "json", "Формат ответа",
-        'Объект JSON. {"type": "json_object"} просит ответить одним JSON, '
-        '"json_schema" со схемой задаёт и его поля. Пусто: обычный текст',
+        '{"type": "json_object"} или "json_schema" со схемой. Пусто: обычный текст',
         default=None,
     ),
     "voice": _param(
@@ -264,9 +261,7 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
 # say so, and a level picked in the form lands on top of it.
 _COMPAT_REASONING_EFFORT = _param(
     "reasoning_effort", "select", "Глубина рассуждения",
-    "Сколько модели думать перед ответом, none выключает рассуждение. Пусто: как "
-    "в карточке модели, а если там не задано, решает сервер. Часть уровней сервер "
-    "может не различать или отклонить",
+    "none выключает рассуждение. Пусто: как в карточке модели",
     options=["none", "minimal", "low", "medium", "high", "xhigh", "max"], default=None,
 )
 

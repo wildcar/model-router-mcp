@@ -27,12 +27,20 @@ export function el(tag, text, opts = {}) {
 }
 
 // A table row from a list of cell descriptors. A cell is a primitive (rendered
-// as text), a Node (used as the cell itself), or {text, className, title, node}.
+// as text), a <td>/<th> (used as the cell itself), any other Node (put into a
+// cell of its own), or {text, className, title, node}.
 export function row(cells) {
   const tr = document.createElement('tr');
   for (const cell of cells) {
-    if (cell instanceof Node) { tr.appendChild(cell); continue; }
-    const spec = (cell === null || typeof cell !== 'object') ? { text: cell } : cell;
+    if (cell instanceof Node && ['TD', 'TH'].includes(cell.tagName)) {
+      tr.appendChild(cell);
+      continue;
+    }
+    let spec = cell;
+    if (cell instanceof Node) {
+      // A figure keeps its column's alignment, which is the cell's to give.
+      spec = { node: cell, className: cell.classList.contains('num') ? 'num' : '' };
+    } else if (cell === null || typeof cell !== 'object') spec = { text: cell };
     const td = el('td', spec.node === undefined ? spec.text : undefined, spec);
     if (spec.node !== undefined) td.appendChild(spec.node);
     tr.appendChild(td);
@@ -59,5 +67,24 @@ export function toast(message, isError = false) {
   node.textContent = message;
   node.className = isError ? 'show error' : 'show';
   clearTimeout(node._t);
-  node._t = setTimeout(() => { node.className = ''; }, 3000);
+  // Long enough to read: some of these are two sentences.
+  node._t = setTimeout(() => { node.className = ''; }, Math.max(3000, String(message).length * 70));
+}
+
+// A native modal window: Esc closes it and the page underneath stays put. The
+// node harness has no <dialog>, hence the attribute.
+export function openDialog(dialog) {
+  if (typeof dialog.showModal === 'function') {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+  }
+}
+
+export function closeDialog(dialog) {
+  if (typeof dialog.close === 'function') {
+    if (dialog.open) dialog.close();
+  } else {
+    dialog.removeAttribute?.('open');
+  }
 }

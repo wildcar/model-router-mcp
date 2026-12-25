@@ -8,171 +8,155 @@
 
 <div id="pane-providers">
   <section class="card">
-    <div class="row">
+    <div class="row toolbar">
       <button id="sync" type="button">Синхронизировать каталоги</button>
       <button id="probe-all" type="button">Проверить все ключи</button>
-      <span class="hint">Ручные цены сохраняются, снятые модели помечаются,
-        ничего не удаляется.</span>
+      <span class="spacer"></span>
+      <button id="row-new" type="button" class="primary">Добавить подключение</button>
     </div>
+    {# The sync report stays put until the next action: it is the answer to
+       "что изменилось", and a toast takes it away before it is read (§8.2).
+       Above the table, under the button that asked: below sixteen rows of
+       providers nobody saw it arrive. #}
+    <div id="reports" class="sync-report" role="status" hidden></div>
+    <div class="table-wrap">
     <table id="providers"><thead><tr>
-      <th scope="col">Поставщик</th><th scope="col">Периметр</th>
+      <th scope="col"><span class="vh">Включён</span></th>
+      <th scope="col">Поставщик</th><th scope="col">Состояние</th>
+      <th scope="col">Периметр</th>
+      <th scope="col">Задачи</th>
+      <th scope="col" class="num">Моделей</th>
       <th scope="col" title="В какой валюте поставщик считает цены и на что умножается сумма, которую он сам называет">Расчёт</th>
       <th scope="col" title="Сколько запросов роутер отправляет поставщику одновременно и сколько их сейчас">Нагрузка</th>
-      <th scope="col">Модальности</th>
-      <th scope="col" class="num">Моделей</th>
-      <th scope="col">Включён</th><th scope="col">Состояние</th>
-      <th scope="col">Проба ключа</th>
-      <th scope="col">Переменная</th><th scope="col">Прайс</th>
+      <th scope="col">Ключ</th>
       <th scope="col"></th>
     </tr></thead><tbody></tbody></table>
-    {# The sync report stays put until the next action: it is the answer to
-       "что изменилось", and a toast takes it away before it is read (§8.2). #}
-    <div id="reports"></div>
+    </div>
+  </section>
 
-    {# A provider that is a row (ADR-0011): any server that speaks the OpenAI
-       API. The key is never typed here, only named. #}
-    <fieldset class="block" id="row-form">
-      <legend id="row-legend">Новое подключение</legend>
-      <div class="row">
-        <label>Идентификатор
-          <input id="row-id" placeholder="vllm-1" autocomplete="off">
-        </label>
-        <label class="grow">Название
-          <input id="row-name" placeholder="Сервер моделей в серверной" autocomplete="off">
-        </label>
-      </div>
-      <div class="row">
-        <label class="grow">Адрес API
-          <input id="row-url" placeholder="http://10.0.0.5:8000/v1" autocomplete="off">
-        </label>
-        <label>Периметр
-          <select id="row-perimeter">
-            <option value="internal">локальный</option>
-            <option value="national">внешний национальный</option>
-            <option value="foreign">внешний зарубежный</option>
-          </select>
-        </label>
-        <label>Каталог
-          <select id="row-scope">
-            <option value="">по периметру</option>
-            <option value="full">весь в реестр</option>
-            <option value="browse">по запросу</option>
-          </select>
-        </label>
-      </div>
-      <div class="row">
+  {# The dollar in roubles (ADR-0011, wave D): every priced request is booked
+     in both, and a project's limit is counted in roubles. #}
+  <section class="card" id="fx-block">
+    <h2>Курс доллара</h2>
+    <div class="row toolbar">
+      <b id="fx-current" class="mono"></b>
+      <span id="fx-note" class="hint"></span>
+      <button id="fx-refresh" type="button">Обновить</button>
+    </div>
+    <div class="row">
+      <label>Задать вручную, ₽ за доллар
+        <input id="fx-value" type="number" min="1" step="any" autocomplete="off">
+      </label>
+      <label>На дату
+        <input id="fx-date" type="date">
+      </label>
+      <button id="fx-set" type="button">Задать</button>
+    </div>
+    <div class="under">По нему расход переводится в рубли и считаются лимиты проектов.
+      Следующее удачное чтение на ту же дату заменит ручной курс.</div>
+  </section>
+
+  {# A provider that is a row (ADR-0011): any server that speaks the OpenAI
+     API. The key is never typed here, only named. A window over the table, so
+     «Изменить» in the last row does not send the operator down the page. #}
+  <dialog id="row-dialog" class="detail-dialog form-dialog">
+    <h2 id="row-legend">Новое подключение</h2>
+    <div class="form-grid two">
+      <label>Идентификатор
+        <input id="row-id" placeholder="vllm-1" autocomplete="off">
+        <span class="under">Латиница, цифры, дефис. Потом не поменять</span>
+      </label>
+      <label>Название
+        <input id="row-name" placeholder="Сервер моделей в серверной" autocomplete="off">
+      </label>
+      <label class="wide">Адрес API
+        <input id="row-url" placeholder="http://10.0.0.5:8000/v1" autocomplete="off">
+        <span class="under">Подойдёт любой сервер с API в формате OpenAI. У Ollama адрес
+          заканчивается на <code>/v1</code></span>
+      </label>
+      <label>Периметр
+        <select id="row-perimeter">
+          <option value="internal">локальный</option>
+          <option value="national">внешний национальный</option>
+          <option value="foreign">внешний зарубежный</option>
+        </select>
+        <span class="under">Как далеко уходят запросы</span>
+      </label>
+      <label>Каталог
+        <select id="row-scope">
+          <option value="">по периметру</option>
+          <option value="full">весь в реестр</option>
+          <option value="browse">по запросу</option>
+        </select>
+        <span class="under">Добавлять все модели сервера или выбирать по одной</span>
+      </label>
+      <p class="under wide">Ключ сюда не вводится. Роутер читает его при запуске из
+        переменной <code id="row-env">PROVIDER_&lt;ID&gt;_API_KEY</code> в <code>.env</code>.
+        Локальному серверу он не обязателен.</p>
+    </div>
+    <fieldset class="block">
+      <legend>Цены</legend>
+      <div class="form-grid">
         <label>Валюта
           <select id="row-currency">
             <option value="USD">доллары</option>
             <option value="RUB">рубли</option>
           </select>
         </label>
-        <label>Множитель
+        <label>Запасной множитель
           <input id="row-factor" type="number" min="0" step="any" placeholder="не задан"
                  autocomplete="off">
+          <span class="under">Для шлюза, который списывает не ту сумму, что называет в
+            ответе. Точный задаётся в карточке модели</span>
         </label>
         <label>Цена миллиона caps
           <input id="row-caps" type="number" min="0" step="any" placeholder="не задана"
                  autocomplete="off">
+          <span class="under">Только для BotHub, у корпоративных клиентов 216 ₽</span>
         </label>
+        <p class="under wide">Если у рублёвого подключения нет ни множителя, ни цены caps,
+          расход по нему неизвестен и в лимит проекта не входит.</p>
       </div>
-      <div class="row">
+    </fieldset>
+    <fieldset class="block">
+      <legend>Нагрузка</legend>
+      <div class="form-grid">
         <label>Одновременных запросов
           <input id="row-cap" type="number" min="1" max="1000" step="1"
                  placeholder="без предела" autocomplete="off">
+          <span class="under">Для Ollama с одной моделью в памяти подходит 1</span>
         </label>
         <label>Ожидание в очереди, с
           <input id="row-wait" type="number" min="0" max="240" step="1" placeholder="30"
                  autocomplete="off">
+          <span class="under">Потом запрос получит <code>provider_busy</code></span>
         </label>
         <label>Проба загрузки
           <select id="row-probe">
             <option value="none">нет</option>
             <option value="vllm">vLLM</option>
           </select>
+          <span class="under">Роутер ждёт, пока на сервере есть очередь</span>
         </label>
         <label>Приоритет
           <input id="row-priority" type="number" step="1" placeholder="не передаётся"
                  autocomplete="off">
+          <span class="under">Только для vLLM с <code>--scheduling-policy priority</code>:
+            чем больше число, тем позже очередь. Другие серверы ответят ошибкой</span>
         </label>
-        <button id="row-save" type="button" class="primary">Добавить</button>
-        <button id="row-cancel" type="button" hidden>Отмена</button>
       </div>
-      <div class="under">Валюта говорит, в чём поставщик считает цены: в ней записаны
-        ставки его моделей в реестре. Множитель нужен шлюзу, который в ответе называет
-        цену первоисточника в долларах, а списывает своё: сумма из ответа умножается на
-        него. Множитель у каждой модели свой и задаётся в её карточке, а здесь
-        стоит запасной, для моделей без своего; расход по нему помечается как оценка.
-        Если у рублёвого подключения нет ни того, ни другого, стоимость запроса
-        остаётся неизвестной и в лимит проекта не попадает.</div>
-      <div class="under">Цена миллиона caps нужна только BotHub, для корпоративных
-        клиентов это 216 рублей. С ней роутер просит BotHub назвать списание в каждом
-        текстовом ответе и записывает его как стоимость, множители при этом остаются
-        запасными. Другим серверам оставьте поле пустым.</div>
-      <div class="under">Второй ряд нужен серверу, на котором роутер гость. Предел
-        одновременных запросов ставьте меньше, чем сервер выполняет сразу: тогда у
-        хозяина всегда есть свободное место. Для Ollama с одной моделью в памяти
-        подходит 1. Лишние запросы ждут своей очереди в роутере, а если не дождались,
-        получают ошибку <code>provider_busy</code>.</div>
-      <div class="under">Проба vLLM перед каждым запросом смотрит на
-        <code>/metrics</code> сервера: пока там кто-то ждёт, роутер свой запрос
-        придерживает. Приоритет понимает только vLLM, запущенный с
-        <code>--scheduling-policy priority</code>. Запросы хозяина обычно идут с нулём, а
-        меньшее число обслуживается раньше, поэтому роутеру ставьте больше нуля,
-        например 10. Без этого ключа сервер отвечает на такой запрос ошибкой: оставьте
-        поле пустым.</div>
-      <div class="under">Идентификатор пишется латиницей в нижнем регистре, с цифрами и
-        дефисом, первой идёт буква; поменять его потом нельзя. Адрес вводится здесь, в
-        <code>.env</code> ему не место.</div>
-      <div class="under">Подходит любой сервер с API в формате OpenAI: vLLM, Ollama
-        (адрес с <code>/v1</code> на конце), шлюз вроде BotHub. Локальный периметр значит,
-        что запросы не покидают вашу сеть, внешний национальный: они остаются в
-        стране. У проекта есть свой периметр, и подключения дальше него ему
-        недоступны. Ключ сюда не вводится: роутер читает его
-        из переменной <code id="row-env">PROVIDER_&lt;ID&gt;_API_KEY</code> в
-        <code>.env</code> при запуске. Локальному серверу ключ не обязателен.</div>
-      <div class="under">Каталог «весь в реестр» повторяет список сервера: каждая его
-        модель встаёт строкой реестра. Модель эмбеддингов роутер узнаёт по имени; если
-        ошибся, поправьте задачи на её карточке. Лишние строки, например OCR рядом с
-        чатом (Ollama), снимите на странице «Модели»: иначе запрос без указанной
-        модели может уйти на них. Снятая вручную модель
-        остаётся снятой, синхронизация её не возвращает. Каталог «по запросу» в реестр
-        ничего не добавляет сам, модели берутся по одной.</div>
     </fieldset>
-
-    {# The dollar in roubles (ADR-0011, wave D): every priced request is booked
-       in both, and a project's limit is counted in roubles. #}
-    <fieldset class="block" id="fx-block">
-      <legend>Курс доллара</legend>
-      <div class="row">
-        <span id="fx-current" class="mono"></span>
-        <span id="fx-note" class="hint"></span>
-        <span class="spacer"></span>
-        <button id="fx-refresh" type="button">Обновить</button>
-      </div>
-      <div class="row">
-        <label>Курс вручную, ₽ за доллар
-          <input id="fx-value" type="number" min="1" step="any" autocomplete="off">
-        </label>
-        <label>На дату
-          <input id="fx-date" type="date">
-        </label>
-        <button id="fx-set" type="button">Задать</button>
-      </div>
-      <div class="under">По этому курсу расход каждого запроса записывается в рублях,
-        в них считается месячный лимит проекта. Курс берётся у Банка России при запуске
-        и затем несколько раз в сутки; запрос считается по курсу своего дня, а если на
-        этот день курса ещё нет, по последнему известному. Вручную курс задают, когда
-        сервер банка недоступен или запросы наружу выключены
-        (<code>FX_SOURCE=off</code>). Следующее удачное чтение на ту же дату заменит
-        ручное значение.</div>
-    </fieldset>
-  </section>
+    <div class="row actions">
+      <span class="spacer"></span>
+      <button id="row-cancel" type="button">Отмена</button>
+      <button id="row-save" type="button" class="primary">Добавить</button>
+    </div>
+  </dialog>
 </div>
 
 <div id="pane-mcp" hidden>
   <section class="card">
-    <div class="row">
+    <div class="row toolbar">
       <span class="mono" id="mcp-endpoint">/mcp</span>
       <span id="mcp-auth" class="hint"></span>
       <button id="mcp-probe" type="button">Самопроба</button>
@@ -193,12 +177,10 @@
       <th scope="col">Метка клиента</th><th scope="col" class="num">Вызовов</th>
       <th scope="col" class="num">Ошибок</th><th scope="col">Последний вызов</th>
     </tr></thead><tbody></tbody></table>
-    <p class="hint">Метку присылает сам клиент в заголовке
-      <code>X-Router-Client</code>, поэтому доверять ей нельзя. Кто вызывал на
-      самом деле, видно по проекту: он определяется по токену. Токены выпускаются
-      в разделе <a href="/projects">«Проекты»</a>, а журнал фильтруется по проекту.</p>
+    <p class="hint">Метку присылает сам клиент, доверять ей нельзя. Кто вызывал на самом
+      деле, видно по <a href="/projects">проекту</a>: он определяется по токену.</p>
 
-    <h2>Фрагмент конфигурации клиента</h2>
+    <h2>Настройка клиента</h2>
     <pre id="mcp-snippet" class="mono"></pre>
     <button id="copy-snippet" type="button">Копировать</button>
   </section>

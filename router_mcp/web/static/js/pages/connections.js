@@ -7,16 +7,17 @@
 // past in a toast: it is the answer to "что изменилось".
 
 import { api, ApiError } from '../core/api.js';
-import { el, row, clear, fill, toast } from '../core/dom.js';
+import { closeDialog, el, openDialog, row, clear, fill, toast } from '../core/dom.js';
 import { PERIMETERS } from '../core/format.js';
 import { readParams, writeParams } from '../core/state.js';
+import { taskIcons } from '../core/tasks.js';
 import { jsonView } from '../components/json-view.js';
 
 const $ = (id) => document.getElementById(id);
 let caps = null;
 let summary = null;
 
-// The connection being edited in the form below the table, or null while the
+// The connection being edited in the form's window, or null while the
 // form adds a new one.
 let editing = null;
 
@@ -28,43 +29,65 @@ const PROBE_WORDS = {
   no_probe: ['проверить нечем', 'muted'],
 };
 
-function stateCell(provider) {
-  if (!provider.enabled) return el('td', 'выключен вручную', { className: 'muted' });
+function stateWord(provider) {
+  if (!provider.enabled) return ['выключен', 'muted', ''];
   if (!provider.configured) {
-    return el('td', 'включён, но не настроен', {
-      className: 'err',
-      title: 'Диспетчер откажет: у адаптера нет ключа или бинарника',
-    });
+    return ['включён, но не настроен', 'err',
+      'Диспетчер откажет: у адаптера нет ключа или бинарника'];
   }
   // Key present, and still unable to do what it was added for. Its own word,
   // because «рабочий» here is how an operator finds out only from the first
   // failed request that files never had a way to reach the provider.
   if (provider.warnings?.length) {
-    return el('td', 'настроен наполовину', {
-      className: 'warn',
-      title: provider.warnings.join('\n'),
-    });
+    return ['настроен наполовину', 'warn', provider.warnings.join('\n')];
   }
-  return el('td', 'рабочий', { className: 'ok' });
+  return ['рабочий', 'ok', ''];
 }
 
-function probeCell(providerId) {
+function stateCell(provider) {
+  const [word, className, title] = stateWord(provider);
   const cell = el('td');
-  const probe = (summary?.providers || []).find((p) => p.id === providerId)?.probe;
+  cell.appendChild(el('span', word, { className, title }));
+  const probe = (summary?.providers || []).find((p) => p.id === provider.id)?.probe;
   if (probe) {
-    const [word, cls] = PROBE_WORDS[probe.status] || [probe.status, ''];
+    const [said, cls] = PROBE_WORDS[probe.status] || [probe.status, ''];
     const age = probe.age_seconds < 60
       ? 'только что'
       : `${Math.round(probe.age_seconds / 60)} мин назад`;
-    cell.appendChild(el('span', `${word}, ${age}`, { className: cls, title: probe.detail }));
-  } else {
-    cell.appendChild(el('span', 'не проверялся', { className: 'muted' }));
+    const line = el('span', undefined, { className: 'sub', title: probe.detail });
+    line.appendChild(el('span', `${said}, ${age}`, { className: cls }));
+    cell.appendChild(line);
   }
-  cell.appendChild(document.createTextNode(' '));
+  return cell;
+}
+
+function keyCell(provider) {
+  const cell = el('td', undefined, { className: 'nowrap' });
   cell.appendChild(el('button', 'Проверить', {
     className: 'small',
-    onClick: () => probeOne(providerId),
+    title: 'Спросить поставщика, принимает ли он ключ',
+    onClick: () => probeOne(provider.id),
   }));
+  if (provider.env_var) {
+    cell.appendChild(el('span', provider.env_var, { className: 'sub mono' }));
+  }
+  return cell;
+}
+
+function nameCell(provider) {
+  const cell = el('td');
+  cell.appendChild(el('span', provider.id, { className: 'mono nowrap' }));
+  const under = el('span', undefined, { className: 'sub' });
+  if (provider.display_name && provider.display_name !== provider.id) {
+    under.appendChild(el('span', `${provider.display_name} `));
+  }
+  if (provider.pricing_url) {
+    const link = el('a', 'прайс', { href: provider.pricing_url });
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    under.appendChild(link);
+  }
+  cell.appendChild(under);
   return cell;
 }
 
@@ -181,24 +204,18 @@ async function load() {
     summary.providers.map((p) => [p.id, p.models]));
   const body = document.querySelector('#providers tbody');
   clear(body);
-  for (const provider of caps.providers) {
-    const tr = row([
-      { text: provider.id, className: 'mono', title: provider.display_name || '' },
-      {
-        text: PERIMETERS[provider.perimeter]?.label || provider.perimeter || '—',
-        className: provider.perimeter === 'internal' ? 'ok' : 'muted',
-        title: PERIMETERS[provider.perimeter]?.help || '',
-      },
-      moneyCell(provider),
-      loadCell(provider),
-      (provider.tasks || provider.modalities).join(', ') || '—',
-      { text: modelsBy[provider.id] ?? 0, className: 'num' },
-    ]);
+  // What works first: on an installation with nine providers switched off, the
+  // ones in use should not have to be looked for between them.
+  const ordered = [...caps.providers].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+  for (const provider of ordered) {
+    const tr = el('tr', undefined, { className: provider.enabled ? '' : 'off' });
 
     const toggleCell = el('td');
     const toggle = el('input');
     toggle.type = 'checkbox';
     toggle.checked = provider.enabled;
+    toggle.title = provider.enabled ? 'Выключить' : 'Включить';
+    toggle.setAttribute('aria-label', `${provider.id}: включён`);
     toggle.addEventListener('change', async () => {
       try {
         await api(`/registry/providers/${provider.id}`,
@@ -213,24 +230,26 @@ async function load() {
     toggleCell.appendChild(toggle);
     tr.appendChild(toggleCell);
 
-    tr.appendChild(stateCell(provider));
-    tr.appendChild(probeCell(provider.id));
-    tr.appendChild(el('td', provider.env_var || '—', { className: 'mono muted' }));
-
-    const priceCell = el('td');
-    if (provider.pricing_url) {
-      const link = el('a', 'прайс', { href: provider.pricing_url });
-      link.target = '_blank';
-      link.rel = 'noreferrer';
-      priceCell.appendChild(link);
-    } else {
-      priceCell.textContent = '—';
-    }
-    tr.appendChild(priceCell);
+    const perimeter = PERIMETERS[provider.perimeter];
+    const cells = row([
+      nameCell(provider),
+      stateCell(provider),
+      {
+        text: perimeter?.label || provider.perimeter || '—',
+        className: provider.perimeter === 'internal' ? 'ok' : 'muted',
+        title: perimeter?.help || '',
+      },
+      { node: taskIcons(provider.tasks || provider.modalities) },
+      { text: modelsBy[provider.id] ?? 0, className: 'num' },
+      moneyCell(provider),
+      loadCell(provider),
+      keyCell(provider),
+    ]);
+    for (const cell of [...cells.children]) tr.appendChild(cell);
 
     // Only a connection made here can be changed here: a built-in provider is
     // described by the code and the settings.
-    const actions = el('td');
+    const actions = el('td', undefined, { className: 'nowrap' });
     if (provider.editable) {
       actions.appendChild(el('button', 'Изменить', {
         className: 'small', onClick: () => startEdit(provider),
@@ -264,7 +283,6 @@ function resetForm() {
   $('row-probe').value = 'none';
   $('row-legend').textContent = 'Новое подключение';
   $('row-save').textContent = 'Добавить';
-  $('row-cancel').hidden = true;
   $('row-env').textContent = envName('');
 }
 
@@ -285,9 +303,8 @@ function startEdit(provider) {
   $('row-priority').value = provider.priority ?? '';
   $('row-legend').textContent = `Подключение ${provider.id}`;
   $('row-save').textContent = 'Сохранить';
-  $('row-cancel').hidden = false;
   $('row-env').textContent = envName(provider.id);
-  $('row-form').scrollIntoView({ block: 'nearest' });
+  openDialog($('row-dialog'));
 }
 
 function syncWords(sync) {
@@ -332,6 +349,7 @@ async function saveRow() {
     if (!card.configured) lines.push(`Не настроено: задайте ${card.env_var} в .env и перезапустите службу.`);
     lines.push(syncWords(card.sync));
     toast(lines.filter(Boolean).join(' '), !card.configured);
+    closeDialog($('row-dialog'));
     resetForm();
     await load();
   } catch (error) {
@@ -355,29 +373,76 @@ async function removeRow(provider) {
 }
 
 $('row-save').addEventListener('click', saveRow);
-$('row-cancel').addEventListener('click', resetForm);
+$('row-new').addEventListener('click', () => { resetForm(); openDialog($('row-dialog')); });
+$('row-cancel').addEventListener('click', () => closeDialog($('row-dialog')));
 $('row-id').addEventListener('input', () => {
   $('row-env').textContent = envName($('row-id').value);
 });
 
+// What changed, by provider, right under the button. Three kinds of answer and
+// three weights: a server that did not reply comes first, the ones that were
+// read are a small table, and the ones with nothing to read are one line.
+const SKIPPED = {
+  'not configured': 'Без ключа',
+  'no catalog endpoint': 'Без списка моделей',
+};
+
 function renderReports(reports) {
   const host = $('reports');
   clear(host);
-  for (const report of reports) {
-    const block = el('div', undefined, { className: 'sync-report' });
-    block.appendChild(el('h4', report.provider_id, { className: 'mono' }));
-    if (report.skipped) {
-      block.appendChild(el('p', `пропущен: ${report.skipped}`, { className: 'muted' }));
-    } else {
-      block.appendChild(el('p',
-        `видно ${report.seen} · добавлено ${report.added} · обновлено ${report.updated} `
-        + `· снято ${report.deprecated}`
-        + (report.kept_retired ? ` · снятых вручную не тронуто ${report.kept_retired}` : '')));
-      if (report.deprecated) {
-        block.appendChild(el('a', 'снятые модели →', { href: '/models?state=retired' }));
+  host.hidden = false;
+  const read = reports.filter((r) => !r.skipped);
+  const failed = reports.filter((r) => r.skipped && !SKIPPED[r.skipped]);
+
+  const head = el('div', undefined, { className: 'report-head' });
+  head.appendChild(el('b', `Каталогов прочитано: ${read.length}`
+    + (failed.length ? `, не ответили: ${failed.length}` : '')));
+  head.appendChild(el('span', undefined, { className: 'spacer' }));
+  head.appendChild(el('button', 'Скрыть', {
+    className: 'small', onClick: () => { host.hidden = true; },
+  }));
+  host.appendChild(head);
+
+  for (const report of failed) {
+    const line = el('p', undefined, { className: 'err' });
+    line.appendChild(el('span', report.provider_id, { className: 'mono' }));
+    line.appendChild(el('span', `: ${report.skipped.replace(/^(fetch|sync) failed: /, '')}`));
+    host.appendChild(line);
+  }
+
+  if (read.length) {
+    const table = el('table');
+    table.appendChild(el('thead', undefined, { children: [row([
+      el('th', 'Поставщик'),
+      ...['Моделей', 'Добавлено', 'Обновлено', 'Снято']
+        .map((word) => el('th', word, { className: 'num' })),
+      el('th'),
+    ])] }));
+    table.appendChild(el('tbody', undefined, { children: read.map((report) => {
+      const note = el('span', undefined, { className: 'muted' });
+      if (report.kept_retired) {
+        note.appendChild(el('span', `снятых вручную не тронуто: ${report.kept_retired} `));
       }
+      if (report.deprecated) {
+        note.appendChild(el('a', 'снятые модели →', { href: '/models?state=retired' }));
+      }
+      return row([
+        { text: report.provider_id, className: 'mono' },
+        { text: report.seen, className: 'num' },
+        { text: report.added, className: report.added ? 'num ok' : 'num muted' },
+        { text: report.updated, className: 'num' },
+        { text: report.deprecated, className: report.deprecated ? 'num warn' : 'num muted' },
+        note,
+      ]);
+    }) }));
+    host.appendChild(table);
+  }
+
+  for (const [reason, words] of Object.entries(SKIPPED)) {
+    const ids = reports.filter((r) => r.skipped === reason).map((r) => r.provider_id);
+    if (ids.length) {
+      host.appendChild(el('p', `${words}: ${ids.join(', ')}`, { className: 'muted' }));
     }
-    host.appendChild(block);
   }
 }
 
@@ -414,8 +479,7 @@ async function loadMcp() {
   clear(retired);
   if (mcp.retired_tools_called.length) {
     retired.appendChild(el('p',
-      'В журнале есть вызовы инструментов, которых в этой сборке нет — значит, '
-      + 'какой-то клиент всё ещё просит переименованное или удалённое:',
+      'Клиенты вызывали инструменты, которых в этой сборке уже нет:',
       { className: 'hint warn' }));
     for (const item of mcp.retired_tools_called) {
       retired.appendChild(el('div', `${item.tool}: ${item.calls} вызовов`,
@@ -456,7 +520,9 @@ $('tab-mcp').addEventListener('click', () => showTab('mcp'));
 
 $('sync').addEventListener('click', async () => {
   const button = $('sync');
+  const caption = button.textContent;
   button.disabled = true;
+  button.textContent = 'Синхронизирую…';
   try {
     const answer = await api('/registry/refresh', { method: 'POST', body: {} });
     renderReports(answer.providers);
@@ -464,13 +530,16 @@ $('sync').addEventListener('click', async () => {
   } catch (error) {
     toast(error instanceof ApiError ? error.message : String(error), true);
   } finally {
+    button.textContent = caption;
     button.disabled = false;
   }
 });
 
 $('probe-all').addEventListener('click', async () => {
   const button = $('probe-all');
+  const caption = button.textContent;
   button.disabled = true;
+  button.textContent = 'Проверяю…';
   try {
     for (const provider of caps.providers) {
       await api(`/providers/${provider.id}/probe?force=true`, { method: 'POST' });
@@ -480,6 +549,7 @@ $('probe-all').addEventListener('click', async () => {
   } catch (error) {
     toast(error.message, true);
   } finally {
+    button.textContent = caption;
     button.disabled = false;
   }
 });

@@ -8,20 +8,19 @@
    right; the card is built by invites.js. #}
 <div class="models-layout">
   <section class="card">
-    <div class="row">
+    <div class="row toolbar">
       <span id="count" class="hint"></span>
       <span class="spacer"></span>
       <button id="reload" type="button">Обновить</button>
     </div>
-    <table id="invites"><thead><tr>
+    <div class="table-wrap"><table id="invites"><thead><tr>
       <th scope="col" class="num">№</th><th scope="col">Кому</th>
       <th scope="col">Проект</th><th scope="col">Состояние</th>
       <th scope="col">Действует до</th><th scope="col">Последнее сообщение</th>
-    </tr></thead><tbody></tbody></table>
+    </tr></thead><tbody></tbody></table></div>
     <p id="empty" class="hint" hidden>Приглашений пока нет.</p>
-    <p class="hint">Доступ к роутеру выдаётся по приглашению. Вы создаёте ссылку и
-      отдаёте её человеку. Он или его агент заполняет по ней заявку, вы одобряете,
-      и по той же ссылке он один раз забирает токен проекта. Сам токен вы не видите.</p>
+    <p class="hint">Человек или его агент заполняет заявку по ссылке, вы одобряете, и по той же
+      ссылке он один раз забирает токен.</p>
 
     <fieldset class="block">
       <legend>Новое приглашение</legend>
@@ -34,8 +33,7 @@
         </label>
         <button id="create" type="button" class="primary">Создать</button>
       </div>
-      <div class="under">Заметку видите только вы. Модели, которые можно предложить,
-        и поля заявки заполняются в карточке приглашения.</div>
+      <div class="under">Заметку видите только вы.</div>
     </fieldset>
   </section>
 

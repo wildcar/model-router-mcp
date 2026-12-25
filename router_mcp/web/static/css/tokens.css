@@ -1,48 +1,59 @@
 /* Design tokens: the only place a raw colour or a spacing value is written.
  *
- * Everything else refers to these names. The console is dark today and a light
- * theme is not planned for now, but a token layer means adding one is a single
- * block rather than a sweep through every stylesheet — see §15 of
- * docs/UI_CONCEPT_v2.md. Contrast of every text colour against its background
- * is at least 4.5:1.
+ * Every colour is a pair, light first: `light-dark()` picks by `color-scheme`,
+ * so one block serves both themes and the browser paints its own controls
+ * (date pickers, scrollbars, checkboxes) to match. With no choice made the
+ * system decides; `data-theme` on <html> is the operator's choice, set by
+ * js/theme.js before the first paint. Contrast of every text colour against
+ * its background is at least 4.5:1 in both themes.
  */
 
 :root {
+  color-scheme: light dark;
+
   /* surfaces */
-  --bg: #14161a;
-  --bg-raised: #1b1e24;
-  --bg-sunken: #101216;
-  --border: #2a2f37;
-  --border-strong: #3a414c;
+  --bg: light-dark(#f4f5f7, #0f1115);
+  --bg-raised: light-dark(#ffffff, #1a1d24);
+  --bg-sunken: light-dark(#f6f7f9, #11141a);
+  --bg-input: light-dark(#ffffff, #11141a);
+  --bg-button: light-dark(#f1f3f6, #262b34);
+  --bg-hover: light-dark(#f3f6fb, #1f232c);
+  --bg-selected: light-dark(#e6eefc, #202a3d);
+  --border: light-dark(#dfe3e8, #2a2e37);
+  --border-strong: light-dark(#c3c9d2, #3f4653);
+  --shadow: light-dark(rgba(20, 30, 50, .16), rgba(0, 0, 0, .5));
+  --backdrop: light-dark(rgba(30, 36, 48, .4), rgba(0, 0, 0, .6));
 
   /* text */
-  --fg: #e6e8ec;
-  --fg-muted: #9aa3af;
-  --fg-faint: #6b7280;
+  --fg: light-dark(#1b1f27, #e6e8eb);
+  --fg-muted: light-dark(#59626f, #9aa3af);
+  --on-accent: #ffffff;
 
   /* semantics: state is colour plus a word, never colour alone */
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --err: #f87171;
-  --info: #60a5fa;
-  --accent: #7aa2f7;
+  --ok: light-dark(#14753a, #4ade80);
+  --warn: light-dark(#955300, #fbbf24);
+  --err: light-dark(#c22b2b, #ff7b7b);
+  --info: light-dark(#1d5fd1, #60a5fa);
+  --accent: light-dark(#2160dc, #6b9dff);
+  --accent-solid: #2563eb;
+
+  /* what a model takes and gives, by kind (css/tasks.css) */
+  --kind-text: light-dark(#1d5fd1, #7fb0ff);
+  --kind-image: light-dark(#14753a, #5fd38d);
+  --kind-sound: light-dark(#8a3ab9, #cf9bf0);
+  --kind-video: light-dark(#b8431a, #ff9b6b);
+  --kind-other: light-dark(#59626f, #a9b2be);
 
   /* typography: identifiers and numbers are monospace on purpose —
      `deepseek-v3` and `deepseek-v3.1` have to differ at a glance */
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
-  --fs-sm: 12px;
-  --fs-base: 14px;
-  --fs-lg: 16px;
+  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
 
-  /* spacing */
-  --sp-1: 4px;
-  --sp-2: 8px;
-  --sp-3: 12px;
-  --sp-4: 16px;
-  --sp-6: 24px;
   --radius: 6px;
+  --header-h: 52px;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 /* Numeric cells: fixed-width digits so columns of money line up. */
 .num {

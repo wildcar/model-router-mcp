@@ -36,6 +36,7 @@ from router_mcp.web.access import api_gate
 from router_mcp.web.auth import _client_ip
 from router_mcp.web.brake import Brake
 from router_mcp.web.discovery import public_base
+from router_mcp.web.labels import TASKS
 from router_mcp.web.pages import STATIC_VERSION, templates
 from router_mcp.web.views import page
 
@@ -412,6 +413,7 @@ async def _page(
             "missing": await core.invites.missing(invite.application),
             "labels": {spec.name: spec.label for spec in fields},
             "tasks": TASK_CHOICES,
+            "task_labels": TASKS,
             "offered": [
                 m | {"chosen": (m["provider"], m["model_id"]) in chosen}
                 for m in await core.invites.offered_models(invite)

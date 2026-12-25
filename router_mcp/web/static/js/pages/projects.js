@@ -13,6 +13,7 @@
 // project that wrote them, and the models those rows ran on are offered as the
 // first grant.
 
+import { taskIcons } from '../core/tasks.js';
 import { api } from '../core/api.js';
 import { el, row, clear, fill, toast } from '../core/dom.js';
 import { count as groupDigits, localTime, PERIMETERS, rub } from '../core/format.js';
@@ -183,10 +184,10 @@ function recordBlock(project) {
 
   const second = el('div', undefined, { className: 'row fields' });
   second.appendChild(field('Почта для связи', email,
-    'На этот адрес приходят письма о заявках, токенах, лимите и конце срока.'));
+    'Сюда приходят письма о заявках, токенах и лимите.'));
   if (!builtIn) {
     second.appendChild(field('Действует до', expires,
-      'Пусто: без срока. Для пробного проекта укажите последний день.'));
+      'Пусто: без срока.'));
   }
   block.appendChild(second);
 
@@ -202,8 +203,7 @@ function recordBlock(project) {
   if (!builtIn) {
     const fence = el('div', undefined, { className: 'row' });
     fence.appendChild(field('Периметр', perimeter,
-      'Как далеко могут уходить данные проекта. Подключение за этим периметром ему '
-      + 'недоступно, даже если модель выдана: роутер ответит outside_perimeter.'));
+      'Как далеко могут уходить данные. Модели за периметром недоступны, даже выданные.'));
     block.appendChild(fence);
   }
 
@@ -230,18 +230,14 @@ function recordBlock(project) {
   if (!builtIn) {
     const money = el('div', undefined, { className: 'row fields' });
     money.appendChild(field('Лимит в месяц, ₽', limit,
-      'Пусто: без лимита. Ноль: только локальные модели и модели по подписке. '
-      + 'Месяц календарный, по времени UTC.'));
+      'Пусто: без лимита. Ноль: только локальные модели и подписки.'));
     money.appendChild(field('Пороги писем, %', thresholds,
-      'Доли лимита, при которых проект получает письмо на почту для связи, '
-      + 'а вы получаете оповещение. Пусто: писем нет.'));
+      'Доли лимита, о которых предупредить проект и вас.'));
     block.appendChild(money);
     block.appendChild(spendLine());
     const letters = el('div', undefined, { className: 'row fields' });
     letters.appendChild(field('Сводка на почту', summary,
-      'Запросы, ошибки и расход по моделям за прошедший день или неделю '
-      + '(с понедельника по воскресенье, UTC). Уходит на почту для связи после 06:00 UTC; '
-      + 'первая придёт в течение десяти минут, за последний законченный период.'));
+      'Запросы, ошибки и расход по моделям. Уходит после 06:00 UTC.'));
     block.appendChild(letters);
     block.appendChild(reportLine(project));
   }
@@ -249,9 +245,9 @@ function recordBlock(project) {
   if (!builtIn) {
     const third = el('div', undefined, { className: 'row fields' });
     third.appendChild(field('Сайт приложения', appUrl,
-      'Его роутер называет поставщику, который спрашивает, кто обращается.'));
+      'Сообщается поставщику, если он спрашивает.'));
     third.appendChild(field('Имя приложения', appName,
-      'Нужно, если у приложения нет сайта. Когда заданы оба, поставщик получает оба.'));
+      'Нужно, если нет сайта.'));
     block.appendChild(third);
   }
 
@@ -314,8 +310,7 @@ function spendLine() {
   if (card.unfactored?.length) {
     const names = card.unfactored.map((m) => m.model_id).join(', ');
     box.appendChild(el('div',
-      `Расход по этим моделям в лимит не попадает: ${names}. Их подключение считает `
-      + 'в рублях, а множителя нет ни у модели, ни у подключения. Задайте множитель '
+      `Расход по этим моделям в лимит не попадает: ${names}. Задайте множитель `
       + 'в карточке модели.',
       { className: 'warn' }));
   }
@@ -368,7 +363,7 @@ function connectBlock() {
     block.appendChild(tools);
   };
   block.appendChild(el('div',
-    'Адрес для программ, написанных под API OpenAI (base URL). Ключом служит токен проекта.',
+    'Base URL для программ под API OpenAI. Ключ: токен проекта.',
     { className: 'under' }));
   copyable(base, 'openai-base', 'Адрес скопирован');
   if (embedders.length) {
@@ -384,8 +379,7 @@ function connectBlock() {
   if (!names.length) {
     if (embedders.length || painters.length) return block;
     block.appendChild(el('p',
-      'Проекту не выдано ни одной текстовой модели, поэтому по этому адресу ему пока '
-      + 'некого вызвать.', { className: 'hint warn' }));
+      'Проекту не выдано ни одной текстовой модели.', { className: 'hint warn' }));
     return block;
   }
   block.appendChild(el('div', `Имена для поля model: ${names.join(', ')}.`,
@@ -400,7 +394,7 @@ function connectBlock() {
     `  -d '${body}'`,
   ].join('\n'), 'openai-example', 'Пример скопирован');
   block.appendChild(el('div',
-    'Токен в примере берётся из переменной окружения MODEL_ROUTER_TOKEN.',
+    'Токен берётся из переменной MODEL_ROUTER_TOKEN.',
     { className: 'under' }));
   return block;
 }
@@ -424,8 +418,7 @@ function tokensBlock(project) {
     }));
     box.appendChild(tools);
     box.appendChild(el('div',
-      'Сохраните его сейчас. В роутере остаётся только отпечаток, поэтому показать '
-      + 'токен ещё раз нельзя: если он потерян, выпустите новый и отзовите этот. '
+      'Сохраните его сейчас: показать ещё раз нельзя, только выпустить новый. '
       + 'Клиент передаёт его в заголовке Authorization: Bearer.',
       { className: 'under' }));
     block.appendChild(box);
@@ -496,8 +489,7 @@ function tokensBlock(project) {
   }));
   block.appendChild(issue);
   block.appendChild(el('div',
-    'У проекта может быть несколько живых токенов. Так токен меняют без перерыва: '
-    + 'выпускают новый, переводят на него клиента, старый отзывают.',
+    'Чтобы сменить токен без перерыва, выпустите новый, переведите клиента и отзовите старый.',
     { className: 'under' }));
   return block;
 }
@@ -549,7 +541,7 @@ function modelsBlock(project) {
       const tr = row([
         { text: model.service_provider_id, className: 'mono' },
         { text: model.model_id, className: 'mono trunc', title: model.display_name || '' },
-        { text: (model.tasks || []).join(', ') || '—', className: 'muted' },
+        { node: taskIcons(model.tasks) },
         fenced
           ? { text: 'за периметром, проекту недоступна', className: 'warn' }
           : modelState(model),
@@ -574,8 +566,7 @@ function modelsBlock(project) {
       { className: 'hint warn' }));
   }
   block.appendChild(el('div',
-    'Запрос без названной модели роутер направит на самую дешёвую из этого списка. '
-    + 'Подстановка при отказе тоже выбирает только из него.',
+    'Запрос без названной модели уйдёт на самую дешёвую из этого списка.',
     { className: 'under' }));
 
   // What the project's own rows ran on. After the old rows are attached this
@@ -635,7 +626,7 @@ function modelsBlock(project) {
       const tr = row([
         { text: model.service_provider_id, className: 'mono' },
         { text: model.model_id, className: 'mono trunc', title: model.display_name || '' },
-        { text: (model.tasks || []).join(', '), className: 'muted' },
+        { node: taskIcons(model.tasks) },
       ]);
       const action = el('td');
       action.appendChild(el('button', 'Добавить', {
@@ -739,8 +730,7 @@ function oldRowsBlock(project) {
   const block = el('fieldset', undefined, { className: 'block' });
   block.appendChild(el('legend', 'Старые записи журнала'));
   block.appendChild(el('div',
-    'Записи, сделанные до появления проектов. Привяжите к проекту те, что писало его '
-    + 'приложение: они попадут в его расход, а вызванные модели появятся выше.',
+    'Привяжите записи, которые сделало приложение этого проекта: они попадут в его расход.',
     { className: 'under' }));
   const table = el('table');
   const body = el('tbody');
@@ -793,9 +783,7 @@ function renderCard() {
   if (project.all_models) {
     // The built-in project: the console itself. Nothing to hand out.
     host.appendChild(el('p',
-      'Встроенный проект. К нему относятся запуски из консоли, ему доступны все '
-      + 'модели реестра. Токенов у него нет: программа всегда приходит как отдельный '
-      + 'проект со своим списком моделей.',
+      'Встроенный проект для запусков из консоли. Ему доступны все модели, токенов у него нет.',
       { className: 'hint' }));
   } else {
     host.appendChild(tokensBlock(project));

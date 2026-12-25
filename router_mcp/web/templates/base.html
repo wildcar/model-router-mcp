@@ -6,7 +6,10 @@
   <title>{% block title %}Model Router{% endblock %}</title>
   {# ?v= is the app version: after a restart the browser must not keep running
      yesterday's client against today's API. #}
+  {# Classic and first: the theme has to be known before anything is painted. #}
+  <script src="/static/js/theme.js?v={{ version }}"></script>
   <link rel="stylesheet" href="/static/css/tokens.css?v={{ version }}">
+  <link rel="stylesheet" href="/static/css/tasks.css?v={{ version }}">
   <link rel="stylesheet" href="/static/app.css?v={{ version }}">
 </head>
 <body>
@@ -31,10 +34,9 @@
       <a href="/spend" class="{{ 'active' if active == 'spend' }}">Расход</a>
       <a href="/images" class="{{ 'active' if active == 'images' }}">Картинки</a>
       <a href="/connections" class="{{ 'active' if active == 'connections' }}">Подключения</a>
-      <span class="spacer"></span>
-      <a href="/mcp" title="MCP Streamable HTTP endpoint">/mcp</a>
+      <button type="button" id="theme" class="quiet" title="Тема">◐</button>
       {% if request.app.state.web_auth %}
-      <form method="post" action="/logout" class="logout"><button type="submit">Выйти</button></form>
+      <form method="post" action="/logout" class="logout"><button type="submit" class="quiet">Выйти</button></form>
       {% endif %}
     </nav>
   </header>

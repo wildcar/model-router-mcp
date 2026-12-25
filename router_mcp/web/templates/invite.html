@@ -103,8 +103,7 @@
         <label>Идентификатор
           <input name="project_id" maxlength="40" value="{{ application.project_id or '' }}"
                  autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="my-project">
-          <span class="under">Необязательно. Латиница в нижнем регистре, цифры и дефис.
-            Попадает в журнал, поменять потом нельзя. Администратор может выбрать другой.</span>
+          <span class="under">Необязательно. Латиница, цифры и дефис. Потом не поменять.</span>
         </label>
         <label>Почта для связи
           <input name="contact_email" type="email" maxlength="200"
@@ -120,7 +119,7 @@
           <div class="invite-checks">
           {% for task in tasks %}
             <label class="check"><input type="checkbox" name="tasks" value="{{ task }}"
-              {{ 'checked' if task in (application.tasks or []) }}> <span class="mono">{{ task }}</span></label>
+              {{ 'checked' if task in (application.tasks or []) }}> <span title="{{ task }}">{{ task_labels[task].label if task in task_labels else task }}</span></label>
           {% endfor %}
           </div>
           <span class="under">Отметьте виды работы или выберите модели ниже. Нужно хотя бы одно.</span>
@@ -139,7 +138,7 @@
                          aria-label="{{ m.model_id }}" {{ 'checked' if m.chosen }}></td>
               <td>{{ m.display_name or m.model_id }}<br><span class="mono muted">{{ m.model_id }}</span></td>
               <td class="mono">{{ m.provider }}</td>
-              <td class="mono">{{ m.tasks | join(', ') }}</td>
+              <td>{% for task in m.tasks %}{{ task_labels[task].label if task in task_labels else task }}{{ ', ' if not loop.last }}{% endfor %}</td>
               <td>{{ {'internal': 'в сети организации', 'national': 'внешний сервис в стране'}.get(m.perimeter, 'внешний сервис за рубежом') }}</td>
             </tr>
           {% endfor %}
