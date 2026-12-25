@@ -4,8 +4,8 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
-## 2026-12-25 · контекст 16384 у `gemma4:12b-it-qat`
-- What: `context_length` 16384 на `ollama-mm24`; `/api/ps` после запроса показал 16384 и выгрузку через 30 минут, в журнале Ollama предел в одну модель. Служба Ollama не менялась.
+## 2026-12-25 · контекст 16384 у двух моделей `ollama-mm24`
+- What: `context_length` 16384 у `gemma4:12b-it-qat` и `qwen3.5:9b-q4_K_M`; `/api/ps` после запроса к первой показал 16384 и выгрузку через 30 минут, в журнале Ollama предел в одну модель. Служба Ollama не менялась.
 - Why: владелец: сверх окна Ollama молча отбрасывает текст.
 - Files: AGENTS/STATE.md
 
