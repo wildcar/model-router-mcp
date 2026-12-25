@@ -10,6 +10,7 @@ checked on a small app with the console login switched on.
 from __future__ import annotations
 
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -24,6 +25,7 @@ from router_mcp.notify.service import Notifier
 from router_mcp.projects import invites as invites_module
 from router_mcp.projects.invites import looks_like_code, new_code
 from router_mcp.runtime import get_core
+from router_mcp.web import invites as web_invites
 from router_mcp.web.auth import WebAuth, auth_router
 from router_mcp.web.brake import Brake
 from router_mcp.web.invites import MAX_BODY_BYTES, mask_code
@@ -209,7 +211,7 @@ def test_a_sent_application_is_locked_for_the_applicant(client):
     client.put(_api(code, "/application"), json=COMPLETE)
     r = client.post(_api(code, "/submit"))
     assert r.status_code == 200 and r.json()["status"] == "submitted"
-    assert set(r.json()["actions"]) == {"ask"}
+    assert set(r.json()["actions"]) == {"ask", "wait"}
     assert client.put(_api(code, "/application"), json={"name": "Другое"}).status_code == 409
     # Sending twice is not an error: an agent that retries gets the same state.
     assert client.post(_api(code, "/submit")).status_code == 200
@@ -295,6 +297,10 @@ def test_approval_creates_the_project_and_the_holder_collects_the_token(client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     token = r.json()["token"]
     assert token.startswith("mrp_") and r.json()["project_id"] == slug
+    # In one field only: the rest of the answer is safe to print.
+    assert r.text.count(token) == 1
+    assert r.json()["connect"]["header"] == "Authorization: Bearer <token>"
+    assert "POST /v1/chat/completions" in r.json()["connect"]["openai_paths"]
     own = client.get("/api/v1/project", headers={"authorization": f"Bearer {token}"})
     assert own.status_code == 200 and own.json()["id"] == slug
 
@@ -655,3 +661,82 @@ def test_nothing_the_applicant_typed_reaches_the_notice(client):
         invites._notify = original
     assert len(told) == 2 and all("Иванов" in words for words in told)
     assert not any("ОТ-ЗАЯВИТЕЛЯ" in words for words in told)
+
+
+# --- waiting for news ---------------------------------------------------------
+
+
+def _submitted(client) -> tuple[int, str]:
+    invite_id, code = _issue(client)
+    client.put(_api(code, "/application"), json=COMPLETE | {"project_id": _slug("wait")})
+    assert client.post(_api(code, "/submit")).status_code == 200
+    return invite_id, code
+
+
+def _hold(client, code: str, act) -> tuple[dict, float]:
+    """GET with `?wait`, and `act` done while it is held."""
+    with ThreadPoolExecutor(1) as pool:
+        started = time.monotonic()
+        held = pool.submit(client.get, _api(code, "?wait=20"))
+        time.sleep(0.3)
+        assert not held.done()
+        act()
+        r = held.result(timeout=15)
+    return r, time.monotonic() - started
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(web_invites, "WAIT_STEP_S", 0.05)
+
+
+def test_a_held_request_answers_on_the_decision(client, quick):
+    invite_id, code = _submitted(client)
+    r, took = _hold(client, code, lambda: client.post(f"/api/v1/invites/{invite_id}/approve", json={}))
+    assert r.json()["status"] == "approved" and took < 10
+
+
+def test_a_held_request_answers_on_a_message(client, quick):
+    invite_id, code = _submitted(client)
+    r, took = _hold(
+        client, code,
+        lambda: client.post(f"/api/v1/invites/{invite_id}/messages", json={"text": "Какой объём?"}),
+    )
+    assert r.json()["status"] == "submitted" and took < 10
+    assert r.json()["messages"][-1]["text"] == "Какой объём?"
+
+
+def test_a_held_request_stops_when_the_link_is_revoked(client, quick):
+    invite_id, code = _submitted(client)
+    r, _ = _hold(client, code, lambda: client.delete(f"/api/v1/invites/{invite_id}"))
+    assert r.status_code == 404
+
+
+def test_waiting_is_bounded(client, quick, monkeypatch):
+    _, code = _submitted(client)
+    monkeypatch.setattr(web_invites, "MAX_WAIT_S", 0.2)
+    r = client.get(_api(code, "?wait=999999999"))
+    assert r.status_code == 200 and r.json()["status"] == "submitted"
+    monkeypatch.setattr(web_invites, "MAX_WAIT_S", 50)
+    monkeypatch.setattr(web_invites, "MAX_HELD", 0)
+    started = time.monotonic()
+    assert client.get(_api(code, "?wait=50")).status_code == 200
+    assert time.monotonic() - started < 5
+    assert client.app.state.invite_waits == 0
+    for bad in ("-1", "x", "1.5"):
+        assert client.get(_api(code, f"?wait={bad}")).status_code == 400
+
+
+def test_the_link_says_how_to_wait_and_what_to_show_the_person(client, monkeypatch):
+    _, code = _issue(client)
+    host = {"host": "mr.example.org"}
+    view = client.get(_api(code), headers=host).json()
+    assert view["page_url"] == f"http://mr.example.org/invite/{code}"
+    assert "page_url" in view["next"] and "decision_usually" not in view
+    monkeypatch.setattr(get_core().invites, "decision_usually", "в течение дня")
+    assert client.get(_api(code)).json()["decision_usually"] == "в течение дня"
+
+    _, code = _submitted(client)
+    view = client.get(_api(code), headers=host).json()
+    assert view["actions"]["wait"]["url"] == f"http://mr.example.org{_api(code)}?wait=50"
+    assert "в течение дня" in client.get(f"/invite/{code}").text

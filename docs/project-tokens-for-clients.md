@@ -126,6 +126,22 @@ or the MCP tool `get_project`. Both answer the project's name, state and the
 granted models as `{provider, model_id, tasks, is_active}`. If the list lacks a
 model your code pins, tell the operator before the switch, not after.
 
+The same answer has `journal` (what the router keeps of a request, for how long,
+who reads it) and, for each model, `context_length`, `max_concurrency` and
+`queue_timeout_s`; null means unknown for the first and no cap for the others.
+
+## Replacing a token
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" https://<router>/api/v1/project/token
+```
+
+The answer has the new `token`, once. Write it into the configuration and make
+any request with it: that request revokes the old token. Until then the old one
+works, and if the answer was lost, ask again with it. A leaked token is live
+until the new one is used, so do not leave the second step for later. With no
+token at all, ask the operator.
+
 ## New answers to handle
 
 All in the usual error envelope (`error.code`; MCP tools carry the same facts

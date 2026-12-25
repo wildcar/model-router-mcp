@@ -20,6 +20,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from router_mcp.domain.errors import TOKEN_HINT, NotFound
+from router_mcp.projects.invites import NETWORK_WORDS
 from router_mcp.web.views import error_response
 
 LLMS_PATH = "/llms.txt"
@@ -50,9 +51,10 @@ def llms_txt(base: str) -> str:
 
 - MCP endpoint: `{base}/mcp` (Streamable HTTP)
 - REST API: `{base}/api/v1`
-- OpenAI-compatible API: `{base}/v1` as the base URL and the project token as the API key, in any client written for OpenAI. It answers `GET /models`, `POST /chat/completions` with `stream`, `tools` and `response_format`, and `POST /embeddings`.
+- OpenAI-compatible API: `{base}/v1` as the base URL and the project token as the API key, in any client written for OpenAI. It answers `GET /models`, `POST /chat/completions` with `stream`, `tools` and `response_format`, `POST /embeddings`, `POST /images/generations` and `POST /images/edits`.
 - Authorization: the header `Authorization: Bearer <project token>` on every request, on all three. A token is static and looks like `mrp_…`.
 - There is no OAuth and no client registration: `{base}/.well-known/*` answers 404. Put the header into the client's configuration.
+- Network: {NETWORK_WORDS}
 
 A client configuration, in the form most MCP clients read:
 
@@ -81,6 +83,9 @@ If you are an agent and were handed such a link, read `{base}/api/v1/invite/<cod
 - The MCP tool `get_project`, or `GET {base}/api/v1/project`: the project and the models granted to it. Make this the first call.
 - `tools/list` names the tools; `list_models` lists what the project may call. On the OpenAI-compatible API the same list is `GET {base}/v1/models`, and a name from it is what goes into `model`.
 - Errors are JSON: `{{"error": {{"code", "message", "retriable", "hint"}}}}`. A 401 with the code `unauthenticated` means no token, an unknown one or a revoked one; retrying with the same header cannot succeed.
+- A model that does not answer is an error, not another model: `provider_unavailable`, `provider_timeout` or, when a shared server has no free slot in time, `provider_busy` with `retry_after_s`. To let the router try another granted model, send `fallback` with the request, for example `{{"policy": "same", "max_steps": 1, "scope": "any"}}`; the answer then says which model stepped in.
+- `GET {base}/api/v1/project` also says what the journal keeps of a request and for how long (`journal`), the monthly limit in roubles, and for each model `context_length` (null: the provider did not say), `max_concurrency` and `queue_timeout_s`. Free models do not count towards the limit in roubles. Too many calls in a row answer 429 with `Retry-After`.
+- To replace a token: `POST {base}/api/v1/project/token` with the current one. The answer has the new token, once; the old one works until the first request with the new one.
 
 ## Without a token
 

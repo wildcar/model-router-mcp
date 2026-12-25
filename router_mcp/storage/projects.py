@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS project_tokens (
     created_at DATETIME NOT NULL,
     last_used_at DATETIME,
     revoked_at DATETIME,
+    -- The token this one was issued to replace. Cleared by the first request
+    -- made with the new one, which is also what revokes the old.
+    replaces_id INTEGER,
     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
@@ -462,22 +465,84 @@ class ProjectTables:
                 "WHERE id = ? AND project_id = ? AND revoked_at IS NULL",
                 (_now(), token_id, project_id),
             )
+            # Whoever held a leaked token may have asked for its replacement:
+            # one that was never used goes with it.
+            await conn.execute(
+                "UPDATE project_tokens SET revoked_at = ? "
+                "WHERE replaces_id = ? AND revoked_at IS NULL",
+                (_now(), token_id),
+            )
             await conn.commit()
             return bool(cur.rowcount)
 
+    async def replace_project_token(
+        self, token_id: int, token_hash: str, prefix: str
+    ) -> tuple[dict[str, Any], bool] | None:
+        """A token to stand in for `token_id`, which stays live until the new
+        one is used. An unused replacement asked for earlier is revoked: its
+        answer was lost. Returns the new row and whether it is the first
+        replacement; None when the old token is not live any more."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            cur = await conn.execute(
+                "INSERT INTO project_tokens "
+                "(project_id, token_hash, prefix, label, created_at, replaces_id) "
+                "SELECT project_id, ?, ?, label, ?, id FROM project_tokens "
+                "WHERE id = ? AND revoked_at IS NULL",
+                (token_hash, prefix, _now(), token_id),
+            )
+            if not cur.rowcount:
+                await conn.commit()
+                return None
+            new_id = int(cur.lastrowid)
+            dropped = await conn.execute(
+                "UPDATE project_tokens SET revoked_at = ? "
+                "WHERE replaces_id = ? AND id != ? AND revoked_at IS NULL",
+                (_now(), token_id, new_id),
+            )
+            await conn.commit()
+        row = await self._fetchone(
+            f"SELECT {_TOKEN_COLUMNS} FROM project_tokens WHERE id = ?", (new_id,)
+        )
+        return dict(row), not dropped.rowcount
+
+    async def confirm_replacement(self, token_id: int) -> dict[str, Any] | None:
+        """The first use of a replacement: revoke the token it replaces. The
+        old token's row, or None when there was nothing left to revoke."""
+        conn = await self._get_conn()
+        async with self._write_lock:
+            async with conn.execute(
+                f"SELECT {_TOKEN_COLUMNS} FROM project_tokens WHERE revoked_at IS NULL "
+                "AND id = (SELECT replaces_id FROM project_tokens "
+                "WHERE id = ? AND revoked_at IS NULL)",
+                (token_id,),
+            ) as cur:
+                old = await cur.fetchone()
+            if old is not None:
+                await conn.execute(
+                    "UPDATE project_tokens SET revoked_at = ? WHERE id = ?",
+                    (_now(), old["id"]),
+                )
+            await conn.execute(
+                "UPDATE project_tokens SET replaces_id = NULL WHERE id = ?", (token_id,)
+            )
+            await conn.commit()
+        return None if old is None else dict(old)
+
     async def find_project_by_token_hash(
         self, token_hash: str
-    ) -> tuple[ProjectRecord, int] | None:
-        """The project a live token belongs to, and the token's row id."""
+    ) -> tuple[ProjectRecord, int, bool] | None:
+        """The project a live token belongs to, the token's row id, and whether
+        it is a replacement used for the first time."""
         row = await self._fetchone(
-            "SELECT p.*, t.id AS token_id FROM project_tokens t "
+            "SELECT p.*, t.id AS token_id, t.replaces_id FROM project_tokens t "
             "JOIN projects p ON p.id = t.project_id "
             "WHERE t.token_hash = ? AND t.revoked_at IS NULL",
             (token_hash,),
         )
         if row is None:
             return None
-        return _project(row), int(row["token_id"])
+        return _project(row), int(row["token_id"]), row["replaces_id"] is not None
 
     async def live_token_hashes(self) -> set[str]:
         """Fingerprints of every token that is not revoked. Small: tens of rows."""
@@ -510,7 +575,8 @@ class ProjectTables:
         rows = await self._fetchall(
             """
             SELECT g.service_provider_id, g.model_id, g.granted_at, g.granted_by,
-                   r.display_name, r.tasks, r.is_active, r.deprecated_at
+                   r.display_name, r.tasks, r.is_active, r.deprecated_at,
+                   r.context_length
             FROM project_models g
             LEFT JOIN registry_models r
               ON r.service_provider_id = g.service_provider_id AND r.model_id = g.model_id
@@ -530,6 +596,8 @@ class ProjectTables:
                 # None: the registry has no such row at all.
                 "is_active": None if r["is_active"] is None else bool(r["is_active"]),
                 "deprecated_at": r["deprecated_at"],
+                # None: the provider did not say.
+                "context_length": r["context_length"] or None,
             }
             for r in rows
         ]

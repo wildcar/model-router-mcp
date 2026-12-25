@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-25 · замечания агента, который получал доступ
+- What: приглашение можно ждать запросом `?wait`, проект сам меняет свой токен, `/project` говорит о журнале, контексте и очереди; токен в ответе выдачи один раз; пути, сеть и сбои описаны в `connect` и `/llms.txt`.
+- Why: владелец передал отзыв агента о пути от ссылки до первого ответа модели.
+- Files: router_mcp/{projects/invites.py,projects/service.py,storage/projects.py,web/invites.py,web/api.py,web/discovery.py}, tests/{test_invites,test_projects}.py, AGENTS/SPEC.md (59)
+- Next: обновить установки, задать `INVITE_DECISION_USUALLY`, проверить `?wait` через nginx.
+
 ## 2026-12-25 · короткие имена моделей Yandex AI Studio
 - What: `gpt://<каталог>/` и `emb://<каталог>/` убраны из имён моделей; полный адрес хранится в `upstream_id` и подставляется при отправке, старые строки переименует миграция.
 - Why: владелец попросил скрыть; идентификатор каталога одинаков у всех моделей и виден проектам.

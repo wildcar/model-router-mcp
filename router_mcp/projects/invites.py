@@ -45,6 +45,18 @@ MAX_MESSAGE_CHARS = 4000
 # A holder of a link is trusted to apply, not to fill the database.
 MAX_APPLICANT_MESSAGES = 50
 
+# The longest a GET of the link is held. Under the 60 seconds nginx gives an
+# upstream unless told otherwise.
+MAX_WAIT_S = 50
+
+# An installation inside a private network is not reachable through the proxy a
+# program may have in its environment, and the failure looks like a TLS error.
+NETWORK_WORDS = (
+    "Call the router from a network where this address opens. If it is an internal "
+    "address and the program has HTTPS_PROXY set, add the host to NO_PROXY: through "
+    "the proxy the call fails with a TLS or connection error."
+)
+
 # States in which the link still does something.
 LIVE = ("open", "submitted", "approved")
 
@@ -166,11 +178,18 @@ _FIELD = {spec.name: spec for spec in FIELDS}
 _NEXT = {
     "open": "Fill in the application with the `save` action, then send it with `submit`. "
             "A field with source `person` must be answered by the person you work for: "
-            "ask them, do not guess. Use `ask` for a question to the administrator and "
-            "read the answer with another GET; nothing is pushed to you.",
-    "submitted": "The application is with the administrator. Poll this address at a "
-                 "relaxed pace, minutes rather than seconds, for a decision or a "
-                 "question in `messages`; answer a question with `ask`.",
+            "ask them, do not guess. Before `submit`, give that person `page_url`: it "
+            "is the same application as a page, with what you saved, for them to check. "
+            "Use `ask` for a question to the administrator and read the answer with "
+            "another GET; nothing is pushed to you. Add `?wait=50` to that GET and it "
+            "is held until something changes, 50 seconds at most.",
+    "submitted": "The application is with the administrator. The `wait` action "
+                 "answers as soon as there is a decision or a message, or after 50 "
+                 "seconds with nothing new; repeat it while you can afford to. Nothing "
+                 "is pushed to you, and a letter, if one is sent, goes to the person in "
+                 "`contact_email`. So before you stop, tell the person you work for "
+                 "that you will not learn of the decision by yourself: they should come "
+                 "back to you with it. Answer a question in `messages` with `ask`.",
     "approved": "Approved. Collect the token with the `token` action. It is returned "
                 "once and cannot be shown again: write it straight into the "
                 "application's configuration, not into a chat or a log.",
@@ -316,8 +335,10 @@ def _merged(application: dict[str, Any], changes: dict[str, Any]) -> dict[str, A
 class InviteService:
     def __init__(
         self, db: Database, projects: ProjectService, notify: Notify | None = None,
-        letters: "Letters | None" = None,
+        letters: "Letters | None" = None, decision_usually: str = "",
     ) -> None:
+        # The administrator's own words on how soon a decision comes, or "".
+        self.decision_usually = decision_usually.strip()
         self._letters = letters
         self._db = db
         self._projects = projects
@@ -746,7 +767,9 @@ class InviteService:
             ),
         }
 
-    async def view(self, invite: InviteRecord, *, base: str, self_url: str) -> dict[str, Any]:
+    async def view(
+        self, invite: InviteRecord, *, base: str, self_url: str, page_url: str
+    ) -> dict[str, Any]:
         """What the holder of the link is shown, as JSON. Nothing of the
         installation beyond what the administrator put into the invitation."""
         fields = await self.fields()
@@ -761,6 +784,8 @@ class InviteService:
             actions["ask"] = {
                 "method": "POST", "url": f"{self_url}/messages", "body": {"text": "…"},
             }
+        if invite.status == "submitted":
+            actions["wait"] = {"method": "GET", "url": f"{self_url}?wait={MAX_WAIT_S}"}
         if invite.status == "approved":
             actions["token"] = {"method": "POST", "url": f"{self_url}/token"}
         out: dict[str, Any] = {
@@ -768,6 +793,7 @@ class InviteService:
             "status": invite.status,
             "expires_at": invite.expires_at,
             "next": _NEXT.get(invite.status, ""),
+            "page_url": page_url,
             "actions": actions,
             "fields": [spec.as_dict() for spec in fields],
             "application": {spec.name: invite.application.get(spec.name) for spec in fields},
@@ -783,6 +809,8 @@ class InviteService:
                 for m in await self._db.list_invite_messages(invite.id)
             ],
         }
+        if self.decision_usually and invite.status in ("open", "submitted"):
+            out["decision_usually"] = self.decision_usually
         if invite.status in ("approved", "claimed") and invite.resolution:
             # What was granted, which may differ from what was asked.
             out["project"] = invite.resolution
@@ -790,7 +818,9 @@ class InviteService:
         return out
 
 
-def connect_words(base: str) -> dict[str, str]:
+def connect_words(base: str) -> dict[str, Any]:
+    """How to call the router. The header is a pattern, never a real token: this
+    block gets printed."""
     return {
         "mcp": f"{base}/mcp",
         "rest": f"{base}/api/v1",
@@ -798,4 +828,12 @@ def connect_words(base: str) -> dict[str, str]:
         "openai": f"{base}/v1",
         "header": "Authorization: Bearer <token>",
         "first_call": "the MCP tool get_project, or GET /api/v1/project",
+        "openai_paths": [
+            "GET /v1/models", "POST /v1/chat/completions", "POST /v1/embeddings",
+            "POST /v1/images/generations", "POST /v1/images/edits",
+        ],
+        # The rest in words: what is where, errors, a model that does not answer.
+        "docs": f"{base}/llms.txt",
+        "network": NETWORK_WORDS,
+        "replace_token": "POST /api/v1/project/token with the current token",
     }

@@ -109,6 +109,10 @@ on it; adapters never touch storage/mcp directly.
 56. ✅ Pictures on `/v1`: `POST /v1/images/generations` and `POST /v1/images/edits` in OpenAI's shape, over the tasks `text-to-image` and `image-to-image` of any connection. See «Pictures on /v1 (56)». [ADR-0013]
 57. ✅ Three perimeters instead of two: `internal`, `national`, `foreign`; a project names
    the widest one its data may reach. See «Providers as rows and the perimeter (44)».
+59. ✅ What an agent met on its way in: an invitation can be waited on (`?wait`), a project
+   replaces its own token, and `/project` says what the journal keeps, how much text a
+   model takes and how many requests its server takes at once. See «Invitations (51)» and
+   «A project replaces its token (59)».
 
 ## Tasks, media and billing groups (30)
 
@@ -503,7 +507,11 @@ invitations (51) are implemented; the rest of the section is marked planned.
   `tests/test_projects.py` pins this list against the route table.
 - **MCP.** Every tool asks for the caller first and refuses to run without
   one. `get_project` (and `GET /api/v1/project`) answers the project's record
-  and grant: the first call to make with a new token.
+  and grant: the first call to make with a new token. Each model carries
+  `context_length` (tokens; null when the provider did not say),
+  `max_concurrency` and `queue_timeout_s` (null when the connection has no cap).
+  `journal` = `{keeps, note, read_by, log_days, file_days}` says what is kept of
+  a request; null days mean until the administrator deletes it.
 - **The log.** `request_logs.project_id` is written by the router from the
   caller, never from the request; `Run.project_id` carries it. `GET /logs`
   takes `project` (substring), `GET /logs/suggest?field=project` feeds the
@@ -511,6 +519,22 @@ invitations (51) are implemented; the rest of the section is marked planned.
   by it. A row from before projects has `NULL` until the operator attaches it
   (below); the console's own rows (`channel = 'ui'`) are attached to `console`
   by the migration.
+
+### A project replaces its token (59)
+
+`POST /api/v1/project/token` with a live project token answers 201 `{token,
+project_id, note}`, `Cache-Control: no-store`. REST only: an MCP answer goes
+into a model's context.
+
+- The old token works until the first request made with the new one; that
+  request revokes it. An answer lost on the way therefore locks nobody out.
+- Asking again with the old token revokes the replacement that was never used.
+- Revoking a token revokes its unused replacement too, so a leaked token cannot
+  leave a successor behind.
+- Only the calling token is replaced; the project's other tokens stay. A console
+  session gets 400.
+- The contact address gets the usual letters: one on the first request for a
+  replacement, one when the old token is revoked.
 
 ### What a caller without credentials is told (50)
 
@@ -586,19 +610,24 @@ after approval is at least 7 days, so there is time to come for the token.
 
 | Endpoint | Does |
 |---|---|
-| `GET /api/v1/invite/{code}` | the view, below |
+| `GET /api/v1/invite/{code}` | the view, below; `?wait=N` (whole seconds, 50 at most) holds the answer while `open` or `submitted` until the status changes or the administrator writes. 20 are held at once, the next is answered straight away |
 | `PUT /api/v1/invite/{code}/application` | save any of the fields; `null` clears one; only while `open` |
 | `POST /api/v1/invite/{code}/messages` | `{text}`: a question to the administrator; while `open`, `submitted` or `approved` |
 | `POST /api/v1/invite/{code}/submit` | send for a decision; 400 with `hint.missing` while required fields are empty; repeating it is not an error |
 | `POST /api/v1/invite/{code}/token` | once `approved`: `{token, project_id, note, connect}`; the state becomes `claimed` and every later call answers `conflict` |
 
 The view: `{kind: "model-router-invitation", status, expires_at, next,
-actions, fields, application, missing, offered_models, messages}`, plus
+page_url, actions, fields, application, missing, offered_models, messages}`, plus
 `project` (what was granted) and `connect` once approved. `next` says in words
 what to do now. `actions` lists only what is allowed in this state, each with
 its method and absolute address. `messages` are `{id, from: applicant |
 administrator, text, at}`. Nothing is pushed: an answer is read with another
-`GET`.
+`GET`, and `next` tells an agent to say so to its person before it stops.
+`page_url` is the page to show that person before `submit`. `decision_usually`
+is `INVITE_DECISION_USUALLY`, the administrator's own words, absent when unset.
+`connect` holds the addresses, the header as a pattern (the token is in the
+field `token` and nowhere else), the paths under `/v1`, `docs` (`/llms.txt`) and
+a line on networks and proxies.
 
 The application:
 

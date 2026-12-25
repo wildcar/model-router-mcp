@@ -573,7 +573,10 @@ async def build_core(settings: Settings) -> AppCore:
         )
 
     letters = Letters(db, notifier)
-    projects = ProjectService(db, limits, letters)
+    projects = ProjectService(
+        db, limits, letters,
+        log_days=settings.log_retention_days, file_days=settings.blob_retention_days,
+    )
     core = AppCore(
         settings=settings,
         db=db,
@@ -582,7 +585,10 @@ async def build_core(settings: Settings) -> AppCore:
         router=router,
         adapters=adapters,
         projects=projects,
-        invites=InviteService(db, projects, notify=notifier.invite_event, letters=letters),
+        invites=InviteService(
+            db, projects, notify=notifier.invite_event, letters=letters,
+            decision_usually=settings.invite_decision_usually,
+        ),
         requests=RequestService(db, letters, notify=notifier.request_event),
         letters=letters,
         provider_rows=provider_rows,

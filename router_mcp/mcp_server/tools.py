@@ -116,6 +116,9 @@ async def get_project() -> dict[str, Any]:
     model missing here answers `model_not_allowed`, and getting it added is a
     request to the operator (`request_change`), not a fault of the router.
     `open_requests` lists what the project asked for and is not decided yet.
+    Each model has `context_length` in tokens (null: the provider did not say),
+    `max_concurrency` and `queue_timeout_s` (null: no cap). `journal` says what
+    the router keeps of a request, for how long and who can read it.
 
     `limit_rub` is what the project may spend in a calendar month (UTC), in
     roubles; null means no limit. `spent_rub` is the month so far and

@@ -13,6 +13,7 @@ import contextlib
 import json
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,7 @@ from router_mcp.domain.messages import FallbackPolicy, RouterRequest, RouterResp
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.projects import hash_token
+from router_mcp.projects.service import _queue_of
 from router_mcp.registry.models import RegistryModel
 from router_mcp.registry.service import RegistryService
 from router_mcp.routing.router import ModelRouter
@@ -588,7 +590,7 @@ def test_every_api_route_is_closed_unless_marked(client):
         ("DELETE", "/runs/{run_id}"), ("POST", "/blobs"),
         ("GET", "/usage"), ("GET", "/usage/export"),
         ("GET", "/registry/models"), ("GET", "/registry/tree"),
-        ("GET", "/project"),
+        ("GET", "/project"), ("POST", "/project/token"),
     }
 
 
@@ -881,3 +883,69 @@ def test_old_rows_are_attached_and_the_grant_is_filled_from_them(client, stage, 
     assert client.put(
         "/api/v1/projects/pt-legacy/models", json={"models": [{"model_id": "no-provider"}]}
     ).status_code == 400
+
+
+# --- replacing a token without the administrator -----------------------------
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _spare_token(client, project_id: str = "pt-one") -> tuple[int, str]:
+    issued = client.post(f"/api/v1/projects/{project_id}/tokens", json={"label": "spare"}).json()
+    return issued["id"], issued["token"]
+
+
+def _works(client, token: str) -> bool:
+    return client.get("/api/v1/project", headers=_bearer(token)).status_code == 200
+
+
+def test_the_first_use_of_a_replacement_revokes_the_old_token(client, stage):
+    _, old = _spare_token(client)
+    r = client.post("/api/v1/project/token", headers=_bearer(old))
+    assert r.status_code == 201 and r.headers["cache-control"] == "no-store"
+    new = r.json()["token"]
+    assert new != old and r.json()["project_id"] == "pt-one"
+    assert _works(client, old)          # nothing is lost until the new one is used
+    assert _works(client, new) and not _works(client, old)
+    assert _works(client, new)
+    # Another token of the same project is not touched.
+    assert _works(client, stage["tokens"]["one"])
+
+
+def test_a_lost_answer_is_asked_for_again_with_the_old_token(client, stage):
+    _, old = _spare_token(client)
+    lost = client.post("/api/v1/project/token", headers=_bearer(old)).json()["token"]
+    new = client.post("/api/v1/project/token", headers=_bearer(old)).json()["token"]
+    assert not _works(client, lost)
+    assert _works(client, new) and not _works(client, old)
+
+
+def test_revoking_a_token_takes_its_unused_replacement_along(client, stage):
+    token_id, old = _spare_token(client)
+    new = client.post("/api/v1/project/token", headers=_bearer(old)).json()["token"]
+    assert client.delete(f"/api/v1/projects/pt-one/tokens/{token_id}").status_code == 200
+    assert not _works(client, old) and not _works(client, new)
+
+
+def test_a_console_session_has_no_token_to_replace(client, stage):
+    assert client.post("/api/v1/project/token").status_code == 400
+
+
+def test_the_project_is_told_what_is_kept_and_how_much_fits(client, stage, monkeypatch):
+    monkeypatch.setattr(get_core().projects, "_log_days", 30)
+    me = client.get("/api/v1/project", headers=_as(stage, "one")).json()
+    assert "request text" in me["journal"]["keeps"]
+    assert me["journal"]["log_days"] == 30 and me["journal"]["file_days"] is None
+    for model in me["models"]:
+        assert {"context_length", "max_concurrency", "queue_timeout_s"} <= set(model)
+        assert model["max_concurrency"] is None and model["queue_timeout_s"] is None
+
+
+def test_a_capped_connection_names_its_cap_and_its_wait():
+    row = SimpleNamespace(max_concurrency=2, queue_timeout_s=None)
+    assert _queue_of(row) == {"max_concurrency": 2, "queue_timeout_s": 30.0}
+    row.queue_timeout_s = 5
+    assert _queue_of(row)["queue_timeout_s"] == 5
+    assert _queue_of(None)["max_concurrency"] is None

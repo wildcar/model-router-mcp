@@ -17,8 +17,10 @@ after ten of them the address is not looked up for ten minutes.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -27,7 +29,7 @@ from pydantic import BaseModel
 
 from router_mcp.domain.caller import require_caller
 from router_mcp.domain.errors import BadRequest, NotFound, RouterError, TooManyAttempts
-from router_mcp.projects.invites import TASK_CHOICES
+from router_mcp.projects.invites import MAX_WAIT_S, TASK_CHOICES, connect_words
 from router_mcp.runtime import get_core
 from router_mcp.storage.invites import InviteRecord
 from router_mcp.web.access import api_gate
@@ -42,6 +44,11 @@ INVITE_API_PREFIX = "/api/v1/invite/"
 
 # An application is a dozen short fields. Anything longer is not one.
 MAX_BODY_BYTES = 64 * 1024
+
+# A held GET looks at the invitation this often; past MAX_HELD of them at once
+# the next is answered straight away.
+WAIT_STEP_S = 1.0
+MAX_HELD = 20
 
 # The link is a secret that travels in an address: keep it out of caches, out
 # of the Referer of whatever the page links to, and out of search indexes.
@@ -245,14 +252,52 @@ invite_router = APIRouter()
 async def _view(request: Request, code: str, invite: InviteRecord) -> JSONResponse:
     base = public_base(request)
     view = await get_core().invites.view(
-        invite, base=base, self_url=f"{base}{INVITE_API_PREFIX}{code}"
+        invite, base=base, self_url=f"{base}{INVITE_API_PREFIX}{code}",
+        page_url=f"{base}{INVITE_PAGE_PREFIX}{code}",
     )
     return JSONResponse(view, headers=_PRIVATE)
 
 
 @invite_router.get(INVITE_API_PREFIX + "{code}", include_in_schema=False)
 async def invite_read(request: Request, code: str) -> JSONResponse:
-    return await _view(request, code, await _invite(request, code))
+    """The view. `?wait=N` holds the answer up to N seconds for news."""
+    invite = await _invite(request, code)
+    wait = request.query_params.get("wait", "0")
+    if not (wait.isascii() and wait.isdigit()):
+        raise BadRequest(f"`wait` is whole seconds, 0 to {MAX_WAIT_S}")
+    if int(wait[:6]):
+        invite = await _news(request, code, invite, min(int(wait[:6]), MAX_WAIT_S))
+    return await _view(request, code, invite)
+
+
+async def _news(
+    request: Request, code: str, invite: InviteRecord, seconds: int
+) -> InviteRecord:
+    """Hold until the state changes, the administrator writes, or time is up.
+
+    The code is looked up anew each time, so a link revoked meanwhile stops
+    here as it would anywhere else.
+    """
+    core, state = get_core(), request.app.state
+    held = getattr(state, "invite_waits", 0)
+    if held >= MAX_HELD:
+        return invite
+    status = invite.status
+    said = await core.db.count_invite_messages(invite.id, "admin")
+    deadline = time.monotonic() + seconds
+    state.invite_waits = getattr(state, "invite_waits", 0) + 1
+    try:
+        while invite.status == status and status in ("open", "submitted"):
+            left = deadline - time.monotonic()
+            if left <= 0 or await request.is_disconnected():
+                break
+            await asyncio.sleep(min(WAIT_STEP_S, left))
+            invite = await core.invites.by_code(code)
+            if await core.db.count_invite_messages(invite.id, "admin") != said:
+                break
+    finally:
+        state.invite_waits -= 1
+    return invite
 
 
 @invite_router.put(INVITE_API_PREFIX + "{code}/application", include_in_schema=False)
@@ -290,13 +335,7 @@ async def invite_token(request: Request, code: str) -> JSONResponse:
             "project_id": claimed["project_id"],
             "note": "Shown once and stored nowhere. Write it into the application's "
                     "configuration now; do not print it into a chat or a log.",
-            "connect": {
-                "mcp": f"{base}/mcp",
-                "rest": f"{base}/api/v1",
-                "openai": f"{base}/v1",
-                "header": f"Authorization: Bearer {claimed['token']}",
-                "first_call": "the MCP tool get_project, or GET /api/v1/project",
-            },
+            "connect": connect_words(base),
         },
         headers=_PRIVATE,
     )
@@ -380,6 +419,7 @@ async def _page(
             "messages": messages,
             # Whether an answer also goes out by mail.
             "mail": core.notifier is not None and core.notifier.writes_letters,
+            "decision_usually": core.invites.decision_usually,
             "error": error,
             "token": token,
             "base": base,

@@ -788,6 +788,10 @@ class Database(ProjectTables, InviteTables, RequestTables, RentTables):
             # Existing rows are renamed below (`_shorten_addresses`).
             "upstream_id": "TEXT",
         },
+        "project_tokens": {
+            # The token this one was issued to replace, until its first use.
+            "replaces_id": "INTEGER",
+        },
         # Wave G of ADR-0011. The table was created empty by every earlier build.
         "subscriptions": {
             "period_end": "TEXT",

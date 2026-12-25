@@ -247,6 +247,11 @@ class Settings(BaseSettings):
     # was closed and reopened. The log is the durable record; this is a cache.
     run_registry_size: int = Field(default=200, alias="RUN_REGISTRY_SIZE")
 
+    # --- Invitations ------------------------------------------------------
+    # How soon an application is usually decided, in the administrator's own
+    # words («в течение дня»). Shown to the applicant; empty says nothing.
+    invite_decision_usually: str = Field(default="", alias="INVITE_DECISION_USUALLY")
+
     # --- Retention --------------------------------------------------------
     # 0 means "keep forever", which is what the service did before there was a
     # policy at all — so an installation that never sets these behaves as it did.

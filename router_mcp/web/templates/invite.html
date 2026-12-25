@@ -27,7 +27,9 @@
         <span class="muted">· ссылка действует до {{ invite.expires_at[:10] }}</span></p>
       {% if error %}<p class="err" role="alert">{{ error }}</p>{% endif %}
       <p class="hint">Программам и агентам: то же самое в JSON по адресу
-        <code>{{ api_url }}</code>. Там описаны поля, действия и следующий шаг.</p>
+        <code>{{ api_url }}</code>. Там описаны поля, действия и следующий шаг.
+        Если роутер стоит во внутренней сети, обращаться к нему надо напрямую: адрес
+        добавляют в <code>NO_PROXY</code>.</p>
     </section>
 
     {% if token %}
@@ -87,7 +89,8 @@
       {% set locked = invite.status != 'open' %}
       {% if invite.status == 'submitted' %}
       <p class="hint">Заявка отправлена. Изменить её здесь уже нельзя: напишите
-        администратору ниже, он поправит сам.</p>
+        администратору ниже, он поправит сам.{% if decision_usually %} Обычный срок
+        решения: {{ decision_usually }}.{% endif %}</p>
       {% elif invite.status == 'open' and missing %}
       <p class="hint">Чтобы отправить, заполните:
         {% for name in missing %}«{{ labels.get(name, name) }}»{{ ", " if not loop.last }}{% endfor %}.</p>

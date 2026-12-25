@@ -1920,6 +1920,22 @@ async def api_own_project() -> dict[str, Any]:
     return await get_core().projects.describe(require_caller())
 
 
+@api_router.post("/project/token", status_code=201)
+@project_api
+async def api_replace_own_token(response: Response) -> dict[str, Any]:
+    """Replace the token this request came with. REST only: an MCP tool's
+    answer goes into a model's context, and a token has no business there."""
+    replaced = await get_core().projects.replace_token(require_caller())
+    response.headers["Cache-Control"] = "no-store"
+    return replaced | {
+        "note": "Shown once. Write it into the application's configuration; do not "
+                "print it into a chat or a log. The old token works until the first "
+                "request with this one and is revoked by it: make that request now, "
+                "GET /api/v1/project. If this answer is lost, ask again with the old "
+                "token.",
+    }
+
+
 class ProjectBody(BaseModel):
     id: str
     name: str

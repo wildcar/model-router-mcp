@@ -24,6 +24,7 @@ from router_mcp.domain.errors import (
     Unauthenticated,
 )
 from router_mcp.projects.limits import LimitWatch
+from router_mcp.routing.queue import DEFAULT_TIMEOUT_S
 from router_mcp.storage.database import Database
 from router_mcp.storage.projects import (
     LOG_SOURCE_FIELDS,
@@ -103,14 +104,30 @@ def _thresholds(value: Any) -> str:
     return ",".join(str(n) for n in sorted(cleaned))
 
 
+def _queue_of(provider: Any) -> dict[str, Any]:
+    cap = provider.max_concurrency if provider is not None else None
+    if cap is None:
+        return {"max_concurrency": None, "queue_timeout_s": None}
+    wait = provider.queue_timeout_s
+    return {
+        "max_concurrency": cap,
+        "queue_timeout_s": DEFAULT_TIMEOUT_S if wait is None else wait,
+    }
+
+
 class ProjectService:
     def __init__(
         self,
         db: Database,
         limits: LimitWatch | None = None,
         letters: "Letters | None" = None,
+        *,
+        log_days: int = 0,
+        file_days: int = 0,
     ) -> None:
         self._db = db
+        self._log_days = log_days
+        self._file_days = file_days
         self._letters = letters
         self._limits = limits or LimitWatch(db)
         self._touched: dict[int, float] = {}
@@ -130,10 +147,17 @@ class ProjectService:
             found = await self._db.find_project_by_token_hash(hash_token(token))
         if found is None:
             raise Unauthenticated("Unknown or revoked project token")
-        project, token_id = found
+        project, token_id, replacement = found
         problem = project.problem()
         if problem is not None:
             raise ProjectSuspended(f"{problem}; ask the operator")
+        if replacement:
+            old = await self._db.confirm_replacement(token_id)
+            self._live_read_at = None
+            if old is not None:
+                self._touched.pop(old["id"], None)
+                if self._letters is not None:
+                    await self._letters.token_changed(project, old, issued=False)
         now = time.monotonic()
         if now - self._touched.get(token_id, -_TOUCH_EVERY_S) >= _TOUCH_EVERY_S:
             self._touched[token_id] = now
@@ -147,6 +171,7 @@ class ProjectService:
             limit_rub=project.limit_rub,
             app_url=project.app_url,
             app_name=project.app_name,
+            token_id=token_id,
         )
 
     async def is_live_token(self, token: str) -> bool:
@@ -177,6 +202,7 @@ class ProjectService:
         # A confined project is shown what it can reach. A granted pair
         # outside would only be an invitation to a refusal.
         outside = await self._db.get_providers_beyond(project.perimeter)
+        providers = {p.id: p for p in await self._db.get_service_providers()}
         return {
             "id": project.id,
             "name": project.name,
@@ -201,10 +227,17 @@ class ProjectService:
                     "tasks": m["tasks"],
                     # False: retired, by its provider or by hand. None: no such row any more.
                     "is_active": m["is_active"],
+                    # How much text fits, in tokens. None: the provider did not say.
+                    "context_length": m["context_length"],
+                    # Requests its server takes from the whole router at once,
+                    # and the seconds one waits in line before `provider_busy`.
+                    # None: the router sets no cap.
+                    **_queue_of(providers.get(m["service_provider_id"])),
                 }
                 for m in await self._db.list_project_models(project.id)
                 if m["service_provider_id"] not in outside
             ],
+            "journal": self._journal(),
             # What the project asked for and nobody has decided yet.
             # `waiting_for` "project" means the operator asked something back.
             "open_requests": [
@@ -212,6 +245,18 @@ class ProjectService:
                  "created_at": r.created_at}
                 for r in await self._db.list_requests(project_id=project.id, status="open")
             ],
+        }
+
+    def _journal(self) -> dict[str, Any]:
+        """What is kept of a request, said before somebody sends a secret."""
+        return {
+            "keeps": ["request text", "request parameters", "answer text", "files",
+                      "model, tokens, cost and time", "external_user_id"],
+            "note": "Long texts are cut. `log_id` in an answer is the row's number.",
+            "read_by": "the administrator of this installation",
+            # None: kept until the administrator deletes it.
+            "log_days": self._log_days or None,
+            "file_days": self._file_days or None,
         }
 
     # --- records ----------------------------------------------------------
@@ -338,6 +383,29 @@ class ProjectService:
         if self._letters is not None and announce:
             await self._letters.token_changed(project, row, issued=True)
         return row | {"token": token}
+
+    async def replace_token(self, caller: Caller) -> dict[str, Any]:
+        """A new token for the holder of a live one, with no administrator.
+
+        The old one works until the first request with the new one, so an
+        answer lost on the way locks nobody out: ask again with the old token.
+        """
+        if caller.token_id is None:
+            raise BadRequest("Only a project token can be replaced here; this is a console session")
+        token = new_token()
+        done = await self._db.replace_project_token(
+            caller.token_id, hash_token(token), token[:_SHOWN_CHARS]
+        )
+        if done is None:
+            raise Unauthenticated("Unknown or revoked project token")
+        row, first = done
+        self._live_read_at = None
+        # One letter per replacement, not one per retry.
+        if self._letters is not None and first:
+            await self._letters.token_changed(
+                await self.get(caller.project_id), row, issued=True
+            )
+        return {"token": token, "project_id": caller.project_id}
 
     async def revoke_token(self, project_id: str, token_id: int) -> None:
         if not await self._db.revoke_project_token(project_id, token_id):

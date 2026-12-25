@@ -53,6 +53,9 @@ class Caller:
     # The console login behind an operator caller, for «кто выдал». None for a
     # project token and for a console without a login.
     user: str | None = None
+    # The row of the token the request came with, for replacing that token.
+    # None for a console session.
+    token_id: int | None = None
 
 
 CONSOLE = Caller(
