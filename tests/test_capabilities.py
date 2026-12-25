@@ -10,6 +10,8 @@ back from the answer to the code (§5 of docs/UI_CONCEPT_v2.md).
 from __future__ import annotations
 
 from router_mcp.adapters.base import ProviderAdapter, ignored_params, merge_params
+from router_mcp.adapters.openai_compat import OpenAICompatAdapter
+from router_mcp.config import Settings
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import Task
 from router_mcp.registry.models import RegistryModel
@@ -188,3 +190,19 @@ def test_capabilities_serves_the_role_glossary(client):
     caps = client.get("/api/v1/capabilities").json()
     roles = caps["labels"]["attachment_roles"]
     assert {r["value"] for r in roles} >= {"image", "mask", "garment"}
+
+
+def test_a_console_connection_offers_reasoning_and_answer_format():
+    """The fields an operator needs on «Прогон» for a self-hosted model.
+
+    `none` has to be on the list: it is what switches thinking off behind
+    Ollama, and a row that sets it by default needs the other levels to undo it.
+    """
+    adapter = OpenAICompatAdapter("lab", "http://127.0.0.1:1/v1")
+    for task in (Task.TEXT_TO_TEXT, Task.IMAGE_TO_TEXT):
+        specs = {p["name"]: p for p in capabilities._params_for(adapter, task, Settings())}
+        assert {"reasoning_effort", "seed", "response_format"} <= set(specs)
+        assert specs["reasoning_effort"]["options"][0] == "none"
+        assert specs["response_format"]["type"] == "json"
+        # Drawn or forwarded, never declared twice.
+        assert not set(specs) & set(adapter.PASSTHROUGH_PARAMS[task])

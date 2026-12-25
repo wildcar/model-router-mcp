@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-25 · «Глубина рассуждения», зерно и формат ответа на «Прогоне»
+- What: у подключений `openai-compat` форма показывает `reasoning_effort` (с `none`), `seed` и `response_format`; пустое поле не отправляется, действует карточка модели.
+- Why: владелец искал в консоли, где задать `reasoning_effort` моделям `aisearch`; API эти поля уже принимал.
+- Files: router_mcp/{adapters/openai_compat.py,web/capabilities.py}, tests/test_capabilities.py, AGENTS/SPEC.md
+- Next: посмотреть форму в браузере.
+
 ## 2026-12-25 · третья модель `aisearch`: `qwen3.8-rvn:27b`
 - What: на второй установке взята в реестр с `reasoning_effort: none` и контекстом 32768; ответила через роутер, 32638 токенов прошли, запрос чуть длиннее окна сервер отклонил с 400.
 - Why: владелец хочет иметь возможность на неё переключиться.

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from router_mcp import __version__
 from router_mcp.adapters.base import ProviderAdapter
+from router_mcp.adapters.openai_compat import OpenAICompatAdapter
 from router_mcp.config import Settings
 from router_mcp.domain.modality import Modality
 from router_mcp.domain.task import TASKS, Task, tasks_for
@@ -202,6 +203,12 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
         # offer, and the provider rejects a level it does not know.
         options=["minimal", "low", "medium", "high", "xhigh", "max"], default=None,
     ),
+    "response_format": _param(
+        "response_format", "json", "Формат ответа",
+        'Объект JSON. {"type": "json_object"} просит ответить одним JSON, '
+        '"json_schema" со схемой задаёт и его поля. Пусто: обычный текст',
+        default=None,
+    ),
     "voice": _param(
         "voice", "text", "Голос",
         "Имя или идентификатор голоса у поставщика. Пусто — голос по умолчанию",
@@ -251,6 +258,19 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
+# A connection made in the console serves any model, and nothing in its catalog
+# says which levels one takes. `none` is offered here because that is how
+# thinking is switched off behind Ollama; the row's `default_params` may already
+# say so, and a level picked in the form lands on top of it.
+_COMPAT_REASONING_EFFORT = _param(
+    "reasoning_effort", "select", "Глубина рассуждения",
+    "Сколько модели думать перед ответом, none выключает рассуждение. Пусто: как "
+    "в карточке модели, а если там не задано, решает сервер. Часть уровней сервер "
+    "может не различать или отклонить",
+    options=["none", "minimal", "low", "medium", "high", "xhigh", "max"], default=None,
+)
+
+
 def _params_for(
     adapter: ProviderAdapter, task: Task, settings: Settings
 ) -> list[dict[str, Any]] | None:
@@ -265,6 +285,8 @@ def _params_for(
     out: list[dict[str, Any]] = []
     for name in names:
         spec = dict(PARAM_SPECS.get(name) or _param(name, "text", name, ""))
+        if name == "reasoning_effort" and isinstance(adapter, OpenAICompatAdapter):
+            spec = dict(_COMPAT_REASONING_EFFORT)
         if name == "cwd":
             # Free-form cwd would be an arbitrary-directory execution field on a
             # page behind one password; the roots are whitelisted server-side, so

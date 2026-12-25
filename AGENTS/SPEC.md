@@ -1355,6 +1355,11 @@ the caller sent them and the console does not draw (everything in
 `SUPPORTED_PARAMS` becomes a form field on «Прогон»). They count as read, so
 they are not reported as ignored.
 
+For text, an `openai-compat` connection draws `reasoning_effort` (with `none`,
+which switches thinking off), `temperature`, `max_tokens`, `top_p`, `seed` and
+`response_format` (a JSON field). An empty field is not sent, so the row's
+`default_params` stand; a filled one replaces the same name there.
+
 `RouterRequest.required_params` names the parameters a request cannot do
 without. A model whose adapter declares none of the two ways for one of them
 is refused in the plan with `unsupported_parameter`, and a substitute on the

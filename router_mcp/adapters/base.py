@@ -279,7 +279,7 @@ class ProviderAdapter(abc.ABC):
     SUPPORTED_PARAMS: dict[Task, tuple[str, ...]] | None = None
 
     # Names the adapter forwards exactly as the caller sent them and the
-    # console does not draw as a field: `tools`, `response_format`, `stop` and
+    # console does not draw as a field: `tools`, `logit_bias`, `stop` and
     # the rest of the OpenAI chat schema (ADR-0013). They are structured values
     # a program sends, not knobs an operator types into «Прогон», which is why
     # they are not in `SUPPORTED_PARAMS`: everything there becomes a form field.

@@ -168,7 +168,9 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
         Task.TEXT_TO_TEXT, Task.IMAGE_TO_TEXT, Task.TEXT_TO_IMAGE, Task.IMAGE_TO_IMAGE,
         Task.TEXT_TO_EMBEDDINGS,
     }
-    _CHAT_PARAMS = ("temperature", "max_tokens", "top_p")
+    _CHAT_PARAMS = (
+        "reasoning_effort", "temperature", "max_tokens", "top_p", "seed", "response_format",
+    )
     _IMAGE_PARAMS = ("size", "quality", "n")
     # The knobs the console draws. A server's own (`chat_template_kwargs`) are
     # let through per model with `extra_params`, and what a model must always
@@ -186,10 +188,10 @@ class OpenAICompatAdapter(RetryClientMixin, ProviderAdapter):
     # `stream`, `stream_options` and `n` are not here: the first two are set
     # by this adapter, and an answer is one choice.
     _CHAT_PASSTHROUGH = (
-        "max_completion_tokens", "stop", "seed", "frequency_penalty",
+        "max_completion_tokens", "stop", "frequency_penalty",
         "presence_penalty", "logit_bias", "logprobs", "top_logprobs",
-        "response_format", "tools", "tool_choice", "parallel_tool_calls",
-        "functions", "function_call", "reasoning_effort",
+        "tools", "tool_choice", "parallel_tool_calls",
+        "functions", "function_call",
     )
     # `response_format` is not here: OpenAI's own image models reject it, and
     # the entry point serves it from the stored picture.
