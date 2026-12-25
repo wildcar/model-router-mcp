@@ -4,6 +4,12 @@ Newest first. Each entry ≤5 lines using the format defined in `AGENTS.md`.
 
 ---
 
+## 2026-12-25 · размер контекста задаётся на карточке модели
+- What: `PATCH /registry/models/…` принимает `context_length`, у моделей `openai-compat` появилось поле «Контекст».
+- Why: Ollama размер не сообщает, а длинный запрос может обрезать без ошибки; проекту маскирования нужен настоящий предел.
+- Files: router_mcp/web/api.py, router_mcp/web/static/js/pages/models.js, tests/test_registry_patch.py, AGENTS/SPEC.md
+- Next: обновить вторую установку и вписать 32768 двум моделям `aisearch`.
+
 ## 2026-12-25 · замечания агента, который получал доступ
 - What: приглашение можно ждать запросом `?wait`, проект сам меняет свой токен, `/project` говорит о журнале, контексте и очереди; токен в ответе выдачи один раз; пути, сеть и сбои описаны в `connect` и `/llms.txt`.
 - Why: владелец передал отзыв агента о пути от ссылки до первого ответа модели.
